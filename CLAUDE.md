@@ -2,8 +2,9 @@
 
 ## Architecture & Source of Truth
 - `TASK.md`: Functional requirements, entities, and business rules.
-- `context/PLAN.md`: Ordered implementation increments (`INC-01`, `INC-02`, ...).
-- `context/PROGRESS.md`: Log of completed increments, test outcomes, and blockers.
+- `.claude/context/PLAN.md`: Ordered implementation increments (`INC-01`, `INC-02`, ...).
+- `.claude/context/PROGRESS.md`: Log of completed increments, test outcomes, and blockers.
+- `.claude/context/TOOLS_USED.md`: Ephemeral observability log written by lifecycle hooks (gitignored).
 - Stack: Monorepo with `backend/` (Node.js, Express, TypeScript, Prisma + SQLite) and `frontend/` (React, Vite, TypeScript).
 
 ## Build & Test Commands
@@ -19,6 +20,5 @@
 - Record an `AuditLog` entry on every status transition and every change to `totalAmount` or `paidAmount`.
 
 ## MCP Setup (Playwright Browser Automation)
-- **Configuration:** Defined in `.mcp.json` at the repository root using `@playwright/mcp@latest` (`npx -y @playwright/mcp@latest`).
-- **Verification:** Launch `codemie-claude` in the root folder and run `/mcp` to confirm the `playwright` server status is `connected`.
-- **Running Browser QA:** Start both local servers first (`npm run dev:backend` on port `3001` and `npm run dev:frontend` on port `5173`), then invoke the `qa` subagent to run browser tests and record findings in `context/QA_REPORT.md`.
+- **Configuration:** Defined in `.mcp.json` at the repository root using `@playwright/mcp@latest`.
+- **Verification:** Run `/mcp` inside Claude Code to confirm `playwright` is `connected`.
