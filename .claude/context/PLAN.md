@@ -1,0 +1,516 @@
+# Car Repair Station — Implementation Plan
+
+## Architecture & Assumptions Summary
+
+### Stack
+- **Backend:** Node.js + Express + TypeScript, Prisma ORM with SQLite (`backend/prisma/dev.db`).
+- **Frontend:** React 19 + Vite + TypeScript, React Router v7, API client modules under `frontend/src/api/`.
+- **Testing:** Vitest + Supertest on the backend; Vitest + Testing Library on the frontend.
+
+### Current Skeleton State
+- `backend/src/index.ts`: bare Express stub with `/api/health` only. No Prisma schema yet (the `prisma/` directory has only `dev.db` and `test.db`).
+- `frontend/src/App.tsx` / `main.tsx`: placeholder UI with `BrowserRouter` already wired.
+- `@prisma/client` is **not** yet in `backend/package.json`; it must be added in INC-01.
+- No authentication libraries are installed yet.
+
+### Key Architectural Decisions
+1. **Auth:** JWT-based with `jsonwebtoken`. A single `/api/auth/login` endpoint returns a signed token. All other routes require `Authorization: Bearer <token>`. The token payload carries `{ sub, role }`.
+2. **Validation:** `zod` on all request bodies/params. Errors return `{ error, details }` with HTTP 400.
+3. **State Machine:** `WorkOrderStateMachine` lives in `backend/src/services/WorkOrderStateMachine.ts` as the sole authority for status transitions. No transition logic elsewhere.
+4. **Audit Log:** Every status change and every mutation to `totalAmount`/`paidAmount` calls `AuditLogService.record(...)` inside the same DB transaction as the mutation.
+5. **Soft Delete:** `Customer` and `Vehicle` use `deletedAt: DateTime?`. All list/search queries append `WHERE deletedAt IS NULL`.
+6. **RBAC Middleware:** `requireRole(...roles)` middleware factory placed in `backend/src/middleware/auth.ts`. Mechanic routes include an additional ownership guard.
+7. **Frontend API client:** Typed `fetch` wrappers in `frontend/src/api/` (one file per domain). Components never call `fetch` directly.
+
+### File/Folder Conventions
+```
+backend/
+  prisma/schema.prisma
+  src/
+    index.ts              (Express app entry)
+    middleware/
+      auth.ts             (JWT verify + requireRole)
+    services/
+      WorkOrderStateMachine.ts
+      AuditLogService.ts
+      TotalCalculator.ts
+    routes/
+      auth.ts
+      customers.ts
+      vehicles.ts
+      employees.ts
+      services.ts         (price-list)
+      parts.ts
+      workOrders.ts
+      lineItems.ts
+      payments.ts
+      auditLog.ts
+    prisma.ts             (singleton PrismaClient)
+  tests/
+    stateMachine.test.ts
+    customers.test.ts
+    vehicles.test.ts
+    workOrders.test.ts
+    payments.test.ts
+    rbac.test.ts
+
+frontend/src/
+  api/
+    client.ts             (base fetch helper with auth header)
+    customers.ts
+    vehicles.ts
+    workOrders.ts
+    catalog.ts
+  components/
+    Layout.tsx
+    SearchBar.tsx
+    StatusBadge.tsx
+    ...
+  pages/
+    LoginPage.tsx
+    CustomersPage.tsx
+    CustomerDetailPage.tsx
+    VehicleDetailPage.tsx
+    WorkOrdersPage.tsx
+    WorkOrderDetailPage.tsx
+  contexts/
+    AuthContext.tsx
+  App.tsx
+```
+
+---
+
+## Ordered Increments
+
+---
+
+### INC-01 — Prisma Schema & Database Setup
+
+**Status:** pending
+
+**Goal:** Define the full relational schema (all entities, foreign keys, indexes, soft-delete fields), install `@prisma/client`, and run the initial migration so subsequent increments have a working database.
+
+**Dependencies:** None.
+
+**Scope / Key Files:**
+- `backend/prisma/schema.prisma` — create with all models: `Customer`, `Vehicle`, `Employee`, `Service`, `Part`, `WorkOrder`, `LineItem`, `Payment`, `AuditLog`.
+- `backend/src/prisma.ts` — singleton `PrismaClient` export.
+- `backend/package.json` — add `@prisma/client` to `dependencies`.
+- Run `npx prisma migrate dev --name init` inside `backend/`.
+- Run `npx prisma generate` inside `backend/`.
+
+**Schema Notes:**
+- `Customer`: `id`, `fullName`, `phone` (@@index), `email`, `deletedAt`, `createdAt`.
+- `Vehicle`: `id`, `customerId`, `make`, `model`, `year`, `vin` (@@unique, @@index), `licensePlate` (@@index), `mileage`, `color`, `photoUrl?`, `deletedAt`.
+- `Employee`: `id`, `fullName`, `role` (enum: `ADMIN`, `ADVISOR`, `MECHANIC`), `hourlyRate`, `specialization`, `passwordHash` (for auth).
+- `Service`: `id`, `code` (@@unique), `name`, `standardHours`, `price`.
+- `Part`: `id`, `sku` (@@unique), `name`, `purchasePrice`, `salePrice`.
+- `WorkOrder`: `id`, `vehicleId`, `advisorId`, `mechanicId?`, `intakeDate`, `complaint`, `diagnosticNotes?`, `status` (enum), `totalAmount` (default 0), `paidAmount` (default 0), `cancelReason?`.
+- `LineItem`: `id`, `workOrderId`, `type` (enum: `SERVICE`, `PART`), `serviceId?`, `partId?`, `performerId?`, `quantity`, `unitPrice`, `subtotal`.
+- `Payment`: `id`, `workOrderId`, `amount`, `paidAt`, `method`.
+- `AuditLog`: `id`, `workOrderId`, `actorId`, `action`, `fromValue?`, `toValue?`, `reason?`, `createdAt`.
+- `WorkOrderStatus` enum: `APPOINTMENT`, `WORK_ORDER`, `IN_PROGRESS`, `ON_HOLD`, `READY`, `PAID`, `CLOSED`, `CANCELLED`.
+
+**Completion Criteria:**
+1. `npx --prefix backend prisma validate` exits 0.
+2. `npm --prefix backend run build` exits 0.
+3. `backend/prisma/migrations/` directory exists with the init migration SQL.
+4. `backend/node_modules/@prisma/client` is present.
+
+---
+
+### INC-02 — Auth Middleware & Employee Seed
+
+**Status:** pending
+
+**Goal:** Add JWT-based authentication, a `/api/auth/login` endpoint that accepts employee credentials, and a seed script that creates one employee per role for local development and testing.
+
+**Dependencies:** INC-01.
+
+**Scope / Key Files:**
+- `backend/package.json` — add `jsonwebtoken`, `bcryptjs`, `@types/jsonwebtoken`, `@types/bcryptjs`.
+- `backend/src/middleware/auth.ts` — `verifyToken` middleware and `requireRole(...roles)` factory.
+- `backend/src/routes/auth.ts` — `POST /api/auth/login`.
+- `backend/prisma/seed.ts` — seed 3 employees (one ADMIN, one ADVISOR, one MECHANIC) with known password hashes.
+- `backend/package.json` `prisma.seed` script entry.
+- `backend/src/index.ts` — mount `authRouter` at `/api/auth`.
+- `backend/tests/auth.test.ts` — unit tests.
+
+**Completion Criteria:**
+1. `POST /api/auth/login` with valid credentials returns `{ token, employee: { id, fullName, role } }` with HTTP 200.
+2. `POST /api/auth/login` with invalid credentials returns HTTP 401.
+3. Protected route called without token returns HTTP 401.
+4. Protected route called with wrong role returns HTTP 403.
+5. `npm --prefix backend test` passes all auth tests.
+6. `npm --prefix backend run build` exits 0.
+
+---
+
+### INC-03 — Customer & Vehicle CRUD API
+
+**Status:** pending
+
+**Goal:** Implement full CRUD for `Customer` and `Vehicle` with soft-delete and search/lookup capabilities.
+
+**Dependencies:** INC-01, INC-02.
+
+**Scope / Key Files:**
+- `backend/src/routes/customers.ts` — `GET /api/customers` (search by `name`, `phone`), `POST /api/customers`, `GET /api/customers/:id`, `PATCH /api/customers/:id`, `DELETE /api/customers/:id` (soft-delete).
+- `backend/src/routes/vehicles.ts` — `GET /api/vehicles` (search by `vin`, `licensePlate`), `POST /api/vehicles`, `GET /api/vehicles/:id`, `PATCH /api/vehicles/:id`, `DELETE /api/vehicles/:id` (soft-delete).
+- `GET /api/customers/:id/vehicles` — list active vehicles for a customer.
+- `backend/src/index.ts` — mount customer and vehicle routers.
+- `backend/tests/customers.test.ts`, `backend/tests/vehicles.test.ts`.
+
+**Business Rules Enforced:**
+- All list/search endpoints exclude `deletedAt IS NOT NULL` records by default.
+- Soft-delete sets `deletedAt = new Date()` and returns HTTP 200 with the updated record.
+- `vin` uniqueness validated (409 on conflict).
+
+**Completion Criteria:**
+1. POST creates a customer, GET by ID retrieves it, PATCH updates it, DELETE soft-deletes it.
+2. Soft-deleted customer does not appear in list/search results.
+3. Vehicle linked to a customer can be fetched via `GET /api/customers/:id/vehicles`.
+4. Searching by partial `phone` or `fullName` returns matching non-deleted customers.
+5. Searching by `vin` or `licensePlate` returns the correct vehicle.
+6. Duplicate `vin` returns HTTP 409.
+7. `npm --prefix backend test` passes all customer/vehicle tests.
+8. `npm --prefix backend run build` exits 0.
+
+---
+
+### INC-04 — Service & Part Catalog API
+
+**Status:** pending
+
+**Goal:** Implement full CRUD for the price-list (`Service`) and inventory catalog (`Part`).
+
+**Dependencies:** INC-01, INC-02.
+
+**Scope / Key Files:**
+- `backend/src/routes/services.ts` — `GET/POST/PATCH/DELETE /api/services`.
+- `backend/src/routes/parts.ts` — `GET/POST/PATCH/DELETE /api/parts`.
+- `backend/src/index.ts` — mount service and part routers.
+- `backend/tests/catalog.test.ts`.
+
+**Completion Criteria:**
+1. Full CRUD for both entities works with correct HTTP status codes.
+2. `code` uniqueness on `Service` and `sku` uniqueness on `Part` return HTTP 409 on conflict.
+3. Only `ADMIN` or `ADVISOR` role can create/update/delete catalog entries.
+4. `npm --prefix backend test` passes catalog tests.
+5. `npm --prefix backend run build` exits 0.
+
+---
+
+### INC-05 — WorkOrder State Machine
+
+**Status:** pending
+
+**Goal:** Implement `WorkOrderStateMachine` as the sole module controlling all status transitions, with full unit test coverage of valid edges, invalid skips, guards, and rollbacks.
+
+**Dependencies:** INC-01, INC-02.
+
+**Scope / Key Files:**
+- `backend/src/services/WorkOrderStateMachine.ts` — transition table, guards, `transition(workOrder, targetStatus, actor, reason?)` function.
+- `backend/src/services/AuditLogService.ts` — `record(tx, workOrderId, actorId, action, fromValue, toValue, reason?)`.
+- `backend/tests/stateMachine.test.ts` — comprehensive unit tests.
+
+**Transition Table:**
+```
+APPOINTMENT  -> WORK_ORDER, CANCELLED*
+WORK_ORDER   -> IN_PROGRESS, CANCELLED*
+IN_PROGRESS  -> ON_HOLD, READY
+ON_HOLD      -> IN_PROGRESS
+READY        -> PAID (guard: totalAmount - paidAmount === 0)
+PAID         -> CLOSED
+CLOSED       -> (terminal)
+CANCELLED    -> (terminal)
+```
+`*` Requires non-empty `cancelReason`.
+Admin rollbacks: any state -> any earlier state, requires `reason`.
+
+**Guards:**
+- `CANCELLED` from `IN_PROGRESS`, `ON_HOLD`, `READY`, `PAID`, or `CLOSED` is forbidden for all roles.
+- `PAID` transition: blocked if `totalAmount - paidAmount !== 0`.
+- Backward transitions: forbidden unless actor role is `ADMIN` and `reason` is provided.
+- Terminal states: no transitions out for non-ADMIN.
+
+**Completion Criteria:**
+1. All valid forward transitions succeed and produce an `AuditLog` entry.
+2. `CANCELLED` from post-`WORK_ORDER` states is rejected with a descriptive error.
+3. `PAID` with unpaid balance is rejected with HTTP 409 semantics.
+4. Admin rollback writes an `AuditLog` with `action: ROLLBACK`.
+5. Non-admin rollback attempt is rejected.
+6. Skip transitions (e.g., `APPOINTMENT` -> `IN_PROGRESS`) are rejected.
+7. 100% branch coverage on `WorkOrderStateMachine.ts` as reported by Vitest.
+8. `npm --prefix backend test` passes all state machine tests.
+9. `npm --prefix backend run build` exits 0.
+
+---
+
+### INC-06 — WorkOrder & LineItem API
+
+**Status:** pending
+
+**Goal:** Implement CRUD for `WorkOrder` and `LineItem`, including automatic `totalAmount` recalculation inside a DB transaction whenever line items change.
+
+**Dependencies:** INC-01, INC-02, INC-03, INC-04, INC-05.
+
+**Scope / Key Files:**
+- `backend/src/services/TotalCalculator.ts` — `recalculate(tx, workOrderId)` sums `LineItem.subtotal` and updates `WorkOrder.totalAmount`, writing an `AuditLog` entry if the total changed.
+- `backend/src/routes/workOrders.ts` — `GET /api/work-orders` (filter: `status`, `mechanicId`, `vehicleId`, `dateFrom`, `dateTo`), `POST /api/work-orders`, `GET /api/work-orders/:id`, `PATCH /api/work-orders/:id` (fields: `complaint`, `diagnosticNotes`, `mechanicId`), `POST /api/work-orders/:id/transition`.
+- `backend/src/routes/lineItems.ts` — `POST /api/work-orders/:id/line-items`, `PATCH /api/work-orders/:id/line-items/:itemId`, `DELETE /api/work-orders/:id/line-items/:itemId`.
+- `backend/src/index.ts` — mount routers.
+- `backend/tests/workOrders.test.ts`.
+
+**Business Rules Enforced:**
+- `POST /api/work-orders/:id/transition` calls `WorkOrderStateMachine.transition(...)`.
+- Adding/editing/removing a line item calls `TotalCalculator.recalculate(...)` in the same transaction.
+- `LineItem.subtotal` is always stored as `quantity * unitPrice`.
+- Mechanics can only add/edit/delete line items on orders assigned to them.
+
+**Completion Criteria:**
+1. Creating a work order with status `APPOINTMENT` succeeds.
+2. Transitioning through the main chain advances status.
+3. Adding a line item recalculates and persists `WorkOrder.totalAmount`.
+4. Removing a line item recalculates and persists `WorkOrder.totalAmount`.
+5. Mechanic cannot modify a work order they are not assigned to (HTTP 403).
+6. `GET /api/work-orders` with `status=IN_PROGRESS` returns only in-progress orders.
+7. `npm --prefix backend test` passes all work order tests.
+8. `npm --prefix backend run build` exits 0.
+
+---
+
+### INC-07 — Payment API
+
+**Status:** pending
+
+**Goal:** Implement payment recording and enforce the zero-balance guard before the `PAID` transition.
+
+**Dependencies:** INC-05, INC-06.
+
+**Scope / Key Files:**
+- `backend/src/routes/payments.ts` — `POST /api/work-orders/:id/payments`, `GET /api/work-orders/:id/payments`.
+- `backend/src/index.ts` — mount payments router.
+- `backend/tests/payments.test.ts`.
+
+**Business Rules Enforced:**
+- Recording a payment increments `WorkOrder.paidAmount` in a transaction and writes an `AuditLog` entry (`action: AMOUNT_CHANGE`).
+- `paidAmount` cannot exceed `totalAmount`.
+- Only `ADMIN` or `ADVISOR` may record payments.
+- `POST /api/work-orders/:id/transition` to `PAID` reads the latest `paidAmount` and blocks if balance > 0.
+
+**Completion Criteria:**
+1. Payment recording increments `paidAmount` and returns updated work order.
+2. Overpayment (exceeding `totalAmount`) returns HTTP 400.
+3. `PAID` transition succeeds when `totalAmount === paidAmount`.
+4. `PAID` transition fails with HTTP 409 when balance > 0.
+5. `AuditLog` entry created for every payment.
+6. `npm --prefix backend test` passes all payment tests.
+7. `npm --prefix backend run build` exits 0.
+
+---
+
+### INC-08 — AuditLog & Vehicle History API
+
+**Status:** pending
+
+**Goal:** Expose audit log and vehicle visit history endpoints.
+
+**Dependencies:** INC-05, INC-06, INC-07.
+
+**Scope / Key Files:**
+- `backend/src/routes/auditLog.ts` — `GET /api/work-orders/:id/audit-log`.
+- Addition to `backend/src/routes/vehicles.ts` — `GET /api/vehicles/:id/history` returning chronological list of work orders with their line items, payments, and audit log entries.
+- `backend/tests/history.test.ts`.
+
+**Completion Criteria:**
+1. `GET /api/work-orders/:id/audit-log` returns all log entries in chronological order.
+2. `GET /api/vehicles/:id/history` returns all work orders (any status) sorted by `intakeDate` desc, with mileage progression visible.
+3. Status transitions, amount changes, and rollbacks all appear in the audit log.
+4. `npm --prefix backend test` passes history tests.
+5. `npm --prefix backend run build` exits 0.
+
+---
+
+### INC-09 — RBAC Enforcement
+
+**Status:** pending
+
+**Goal:** Apply and test role-based access control across all existing routes, covering the full permission matrix from `TASK.md`.
+
+**Dependencies:** INC-02, INC-03, INC-04, INC-06, INC-07, INC-08.
+
+**Scope / Key Files:**
+- Review and update route files to add `requireRole(...)` to any routes lacking it.
+- `backend/tests/rbac.test.ts` — permission matrix tests for all role/endpoint combinations.
+
+**Permission Matrix:**
+| Resource | ADMIN | ADVISOR | MECHANIC | CUSTOMER |
+|---|---|---|---|---|
+| Customers CRUD | full | full | read | own only |
+| Vehicles CRUD | full | full | read | own only |
+| Catalog CRUD | full | full | read | — |
+| WorkOrder create | yes | yes | — | — |
+| WorkOrder transition | yes | yes | limited* | — |
+| LineItems create/edit | yes | yes | assigned only | — |
+| Payment record | yes | yes | — | — |
+| Admin rollback | yes | — | — | — |
+| AuditLog read | yes | yes | own assigned | — |
+| Vehicle history read | yes | yes | yes | own vehicles |
+
+`*` Mechanic may transition: `WORK_ORDER->IN_PROGRESS`, `IN_PROGRESS->ON_HOLD`, `ON_HOLD->IN_PROGRESS`, `IN_PROGRESS->READY`.
+
+**Completion Criteria:**
+1. Each forbidden role/endpoint combination returns HTTP 401 or 403.
+2. `MECHANIC` can transition assigned orders through their allowed states.
+3. `MECHANIC` cannot perform admin rollback.
+4. `CUSTOMER` can read their own vehicles and history but cannot create/modify records.
+5. `npm --prefix backend test` passes all RBAC tests.
+6. `npm --prefix backend run build` exits 0.
+
+---
+
+### INC-10 — Frontend Layout, Routing & Auth
+
+**Status:** pending
+
+**Goal:** Establish the frontend application shell: persistent navigation layout, React Router routes for all main pages, an `AuthContext`, a login page, and the base API client helper.
+
+**Dependencies:** INC-02 (login endpoint must exist).
+
+**Scope / Key Files:**
+- `frontend/src/api/client.ts` — base `apiFetch` helper that injects `Authorization` header from stored token; exports typed error handling.
+- `frontend/src/contexts/AuthContext.tsx` — `AuthProvider` with `login`, `logout`, `currentUser`, `token`.
+- `frontend/src/pages/LoginPage.tsx` — login form wired to `POST /api/auth/login`.
+- `frontend/src/components/Layout.tsx` — sidebar/top-nav with links; shows current user and logout button.
+- `frontend/src/App.tsx` — declare all routes (protected with auth check).
+- `frontend/tests/AuthContext.test.tsx` — unit tests for auth context.
+
+**Routes:**
+```
+/login
+/customers
+/customers/:id
+/vehicles/:id
+/work-orders
+/work-orders/:id
+```
+
+**Completion Criteria:**
+1. Unauthenticated user is redirected to `/login`.
+2. Successful login stores token in `AuthContext` and navigates to `/customers`.
+3. Layout renders nav links; active link is highlighted.
+4. Logout clears the token and redirects to `/login`.
+5. `npm --prefix frontend test` passes auth context tests.
+6. `npm --prefix frontend run build` exits 0.
+
+---
+
+### INC-11 — Frontend Customer & Vehicle Views
+
+**Status:** pending
+
+**Goal:** Implement Customer list, Customer detail, and Vehicle detail pages consuming the backend API.
+
+**Dependencies:** INC-03, INC-10.
+
+**Scope / Key Files:**
+- `frontend/src/api/customers.ts` — typed wrappers for customer/vehicle endpoints.
+- `frontend/src/pages/CustomersPage.tsx` — searchable list with "New Customer" button; shows loading/empty/error states.
+- `frontend/src/pages/CustomerDetailPage.tsx` — customer info card, linked vehicles, and visit timeline.
+- `frontend/src/pages/VehicleDetailPage.tsx` — vehicle info, full job history (mileage progression), and audit trail.
+- `frontend/src/components/CustomerForm.tsx`, `VehicleForm.tsx` — create/edit forms with validation.
+- `frontend/tests/CustomersPage.test.tsx`.
+
+**Completion Criteria:**
+1. Customer list loads, shows search input, and filters results by name or phone.
+2. Clicking a customer navigates to their detail page showing their vehicles.
+3. "New Customer" form submits and new customer appears in the list.
+4. Soft-deleted customers do not appear in the list.
+5. Vehicle detail page shows work order history sorted chronologically.
+6. Loading and error states are visible (spinner and error message respectively).
+7. `npm --prefix frontend test` passes customer/vehicle tests.
+8. `npm --prefix frontend run build` exits 0.
+
+---
+
+### INC-12 — Frontend Work Order Views
+
+**Status:** pending
+
+**Goal:** Implement the Work Orders list (filterable) and Work Order detail/form (line items, payments, state transitions).
+
+**Dependencies:** INC-06, INC-07, INC-10.
+
+**Scope / Key Files:**
+- `frontend/src/api/workOrders.ts` — typed wrappers for work order, line item, and payment endpoints.
+- `frontend/src/api/catalog.ts` — typed wrappers for services and parts endpoints.
+- `frontend/src/pages/WorkOrdersPage.tsx` — table with filter controls (status, date range, mechanic, vehicle); "New Work Order" button.
+- `frontend/src/pages/WorkOrderDetailPage.tsx` — complaint/diagnostic notes fields, line items table with inline add/remove, live running total, payment recording panel, state transition buttons (disabled when not permitted based on current status and user role), and audit log section.
+- `frontend/src/components/LineItemForm.tsx` — service/part selector from catalog with quantity and unit price.
+- `frontend/src/components/StatusBadge.tsx` — colored badge per status.
+- `frontend/tests/WorkOrderDetailPage.test.tsx`.
+
+**Completion Criteria:**
+1. Work Orders list shows all orders with status badges; filters reduce the list correctly.
+2. Adding a line item (service or part) updates the displayed total without a page reload.
+3. Removing a line item updates the displayed total.
+4. Payment recording panel shows remaining balance; recording a payment updates `paidAmount`.
+5. State transition buttons reflect allowed transitions for the current user's role; forbidden transitions are hidden or disabled.
+6. Transitioning to `PAID` with an outstanding balance shows an error message.
+7. Admin rollback button is visible only for `ADMIN` role.
+8. Audit log section lists all changes in chronological order.
+9. `npm --prefix frontend test` passes work order tests.
+10. `npm --prefix frontend run build` exits 0.
+
+---
+
+### INC-13 — Frontend Global Search
+
+**Status:** pending
+
+**Goal:** Add a global search bar in the layout header that queries customers by name/phone and vehicles by VIN/license plate, displaying quick results with navigation links.
+
+**Dependencies:** INC-03, INC-10, INC-11.
+
+**Scope / Key Files:**
+- `frontend/src/components/SearchBar.tsx` — debounced input that queries `GET /api/customers?name=` and `GET /api/vehicles?vin=` / `?licensePlate=`; renders a dropdown of results.
+- Integrate `SearchBar` into `frontend/src/components/Layout.tsx`.
+- `frontend/tests/SearchBar.test.tsx`.
+
+**Completion Criteria:**
+1. Typing at least 2 characters triggers a debounced API search (no more than 1 request per 300 ms).
+2. Results show customer names and vehicle plates/VINs.
+3. Clicking a result navigates to the correct customer or vehicle detail page.
+4. Empty state shows "No results found."
+5. `npm --prefix frontend test` passes search bar tests.
+6. `npm --prefix frontend run build` exits 0.
+
+---
+
+### INC-14 — Full Build & Integration Verification
+
+**Status:** pending
+
+**Goal:** Run the complete build and full test suite end-to-end to confirm all increments integrate cleanly.
+
+**Dependencies:** All prior increments.
+
+**Scope / Key Files:**
+- No new code; this increment verifies integration.
+- Fix any type errors or test failures revealed during the full build.
+
+**Completion Criteria:**
+1. `npm run build` (root) exits 0, compiling both backend and frontend without TypeScript errors.
+2. `npm --prefix backend test` exits 0 with all tests passing.
+3. `npm --prefix frontend test` exits 0 with all tests passing.
+4. `npx --prefix backend prisma validate` exits 0.
+5. No `console.error` output during the test run related to unhandled promises or missing environment variables.
+
+---
+
+## Plan Changelog
+
+| Date | Mode | Target | Summary of Change |
+|---|---|---|---|
+| 2026-12-18 | Mode 1 - Initial Planning | INC-01 through INC-14 | Created initial 14-increment plan covering Prisma schema, auth, CRUD APIs, state machine, payments, audit log, RBAC, and full frontend implementation. |
