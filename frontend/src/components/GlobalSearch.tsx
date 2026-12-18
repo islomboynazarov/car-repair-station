@@ -1,4 +1,5 @@
 import { useState, useEffect } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { api } from '../api/client';
 import type { Customer, Vehicle } from '../api/types';
 
@@ -60,6 +61,7 @@ export default function GlobalSearch() {
   const [inputValue, setInputValue] = useState('');
   const [results, setResults] = useState<SearchResults | null>(null);
   const [loading, setLoading] = useState(false);
+  const navigate = useNavigate();
 
   useEffect(() => {
     if (inputValue.length < 3) {
@@ -113,7 +115,15 @@ export default function GlobalSearch() {
             <>
               <div style={sectionHeaderStyle}>Customers</div>
               {results.customers.map((c) => (
-                <div key={c.id} style={dropdownItemStyle}>
+                <div
+                  key={c.id}
+                  style={{ ...dropdownItemStyle, cursor: 'pointer' }}
+                  onClick={() => {
+                    setInputValue('');
+                    setResults(null);
+                    navigate(`/customers/${c.id}`);
+                  }}
+                >
                   {c.fullName} &mdash; {c.phone}
                 </div>
               ))}
@@ -123,7 +133,15 @@ export default function GlobalSearch() {
             <>
               <div style={sectionHeaderStyle}>Vehicles</div>
               {results.vehicles.map((v) => (
-                <div key={v.id} style={dropdownItemStyle}>
+                <div
+                  key={v.id}
+                  style={{ ...dropdownItemStyle, cursor: 'pointer' }}
+                  onClick={() => {
+                    setInputValue('');
+                    setResults(null);
+                    navigate(`/vehicles/${v.id}`);
+                  }}
+                >
                   {v.year} {v.make} {v.model} &mdash; {v.licensePlate}
                 </div>
               ))}

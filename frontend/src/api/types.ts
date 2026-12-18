@@ -54,6 +54,9 @@ export interface WorkOrder {
   cancelReason?: string;
   lineItems?: LineItem[];
   payments?: Payment[];
+  vehicle?: { make: string; model: string; year: number };
+  advisor?: { fullName: string };
+  mechanic?: { fullName: string };
 }
 
 export type LineItemType = 'SERVICE' | 'PART';

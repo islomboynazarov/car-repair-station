@@ -18,7 +18,7 @@
 // Set JWT_SECRET before any module code runs.
 process.env.JWT_SECRET = 'test-jwt-secret-inc06-vehicles';
 
-import { beforeAll, afterAll, beforeEach, describe, it, expect } from 'vitest';
+import { beforeAll, afterAll, afterEach, beforeEach, describe, it, expect } from 'vitest';
 import request from 'supertest';
 import { setupTestDb, teardownTestDb, testPrisma } from '../test-helpers/db';
 import app from '../test-helpers/app';
@@ -648,5 +648,109 @@ describe('GET /api/vehicles/search', () => {
 
     expect(res.status).toBe(400);
     expect(res.body).toHaveProperty('error');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Soft-delete — historical WorkOrder records preserved for deleted vehicles
+// ---------------------------------------------------------------------------
+
+describe('soft-delete — vehicle deletion preserves historical WorkOrder records', () => {
+  // Work orders reference vehicles which are deleted by the outer beforeEach.
+  // Clean up work orders after each test so FK constraints are not violated.
+  afterEach(async () => {
+    await testPrisma.workOrder.deleteMany();
+  });
+
+  it('TC-VEH-25: soft-deleting a vehicle does NOT remove its WorkOrder records', async () => {
+    // Create a fresh vehicle
+    const vehicle = await testPrisma.vehicle.create({
+      data: {
+        customerId:   customerId,
+        make:         'VH Hist Car',
+        model:        'Model H',
+        year:         2020,
+        vin:          'VIN-HIST-VEH-001',
+        licensePlate: 'VH001',
+        mileage:      8000,
+        color:        'Gray',
+      },
+    });
+
+    const employee = await testPrisma.employee.findFirst();
+
+    // Create a work order for the vehicle
+    const wo = await testPrisma.workOrder.create({
+      data: {
+        vehicleId:   vehicle.id,
+        advisorId:   employee!.id,
+        intakeDate:  new Date('2026-02-01T09:00:00Z'),
+        complaint:   'Vehicle history test',
+        status:      'Closed',
+        totalAmount: 200,
+        paidAmount:  200,
+      },
+    });
+
+    // Soft-delete the vehicle
+    const deleteRes = await request(app)
+      .delete(`/api/vehicles/${vehicle.id}`)
+      .set('Authorization', `Bearer ${adminToken}`);
+    expect(deleteRes.status).toBe(200);
+
+    // WorkOrder must still exist in the DB (soft-delete must not cascade hard-delete)
+    const woInDb = await testPrisma.workOrder.findUnique({ where: { id: wo.id } });
+    expect(woInDb).not.toBeNull();
+    expect(woInDb!.id).toBe(wo.id);
+
+    // WorkOrder is still accessible via GET /api/work-orders/:id
+    const getRes = await request(app)
+      .get(`/api/work-orders/${wo.id}`)
+      .set('Authorization', `Bearer ${adminToken}`);
+    expect(getRes.status).toBe(200);
+    expect(getRes.body.id).toBe(wo.id);
+  });
+
+  it('TC-VEH-26: soft-deleted vehicle still appears in GET /api/work-orders list (historical record)', async () => {
+    // Create a vehicle, work order, then soft-delete the vehicle
+    const vehicle = await testPrisma.vehicle.create({
+      data: {
+        customerId:   customerId,
+        make:         'VH Hist Car 2',
+        model:        'Model I',
+        year:         2019,
+        vin:          'VIN-HIST-VEH-002',
+        licensePlate: 'VH002',
+        mileage:      25000,
+        color:        'Red',
+      },
+    });
+
+    const employee = await testPrisma.employee.findFirst();
+
+    const wo = await testPrisma.workOrder.create({
+      data: {
+        vehicleId:   vehicle.id,
+        advisorId:   employee!.id,
+        intakeDate:  new Date('2026-03-01T09:00:00Z'),
+        complaint:   'Historical vehicle WO',
+        status:      'InProgress',
+        totalAmount: 0,
+        paidAmount:  0,
+      },
+    });
+
+    // Soft-delete the vehicle
+    await testPrisma.vehicle.update({
+      where: { id: vehicle.id },
+      data:  { deletedAt: new Date() },
+    });
+
+    // The work order should still be retrievable
+    const res = await request(app)
+      .get(`/api/work-orders/${wo.id}`)
+      .set('Authorization', `Bearer ${adminToken}`);
+    expect(res.status).toBe(200);
+    expect(res.body.vehicleId).toBe(vehicle.id);
   });
 });

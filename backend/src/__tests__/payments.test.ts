@@ -453,3 +453,67 @@ describe('ADVISOR can record payment', () => {
     expect(res.body.amount).toBe(50);
   });
 });
+
+// ---------------------------------------------------------------------------
+// TC-PAY-11: POST on Cancelled work order returns 409
+// ---------------------------------------------------------------------------
+
+describe('POST payment on Cancelled work order', () => {
+  it('TC-PAY-11: returns 409 when recording payment on a Cancelled work order', async () => {
+    const woId = await seedWorkOrder({ status: 'Cancelled', totalAmount: 100, paidAmount: 0 });
+
+    const res = await request(app)
+      .post(`/api/work-orders/${woId}/payments`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ amount: 50, method: 'CASH' });
+
+    expect(res.status).toBe(409);
+    expect(res.body).toHaveProperty('error');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// TC-PAY-12: Overpayment — blocked by guard (returns 400)
+// ---------------------------------------------------------------------------
+
+describe('POST payment — overpayment behavior', () => {
+  it('TC-PAY-12: paying more than totalAmount is rejected with 400', async () => {
+    const woId = await seedWorkOrder({ status: 'InProgress', totalAmount: 100, paidAmount: 0 });
+
+    // Record 150 against a 100 total — should be blocked by overpayment guard
+    const res = await request(app)
+      .post(`/api/work-orders/${woId}/payments`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ amount: 150, method: 'CASH' });
+
+    expect(res.status).toBe(400);
+    expect(res.body).toHaveProperty('error');
+
+    // paidAmount should remain 0 (payment was rejected)
+    const wo = await testPrisma.workOrder.findUnique({ where: { id: woId } });
+    expect(wo!.paidAmount).toBe(0);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// TC-PAY-13: AMOUNT_CHANGE AuditLog fromValue/toValue match paidAmount delta
+// ---------------------------------------------------------------------------
+
+describe('POST payment — AMOUNT_CHANGE AuditLog details', () => {
+  it('TC-PAY-13: AuditLog fromValue and toValue reflect paidAmount before and after payment', async () => {
+    const woId = await seedWorkOrder({ status: 'InProgress', totalAmount: 400, paidAmount: 100 });
+    await testPrisma.auditLog.deleteMany({ where: { workOrderId: woId } });
+
+    await request(app)
+      .post(`/api/work-orders/${woId}/payments`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ amount: 150, method: 'CARD' });
+
+    const logs = await testPrisma.auditLog.findMany({
+      where: { workOrderId: woId, action: 'AMOUNT_CHANGE' },
+    });
+    expect(logs).toHaveLength(1);
+    expect(logs[0].fromValue).toBe('100');
+    expect(logs[0].toValue).toBe('250');
+  });
+});

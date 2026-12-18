@@ -1,4 +1,5 @@
 import { PrismaClient, Customer, Vehicle } from '@prisma/client';
+import { httpError } from '../utils/httpError';
 
 export interface CreateCustomerData {
   fullName: string;
@@ -28,9 +29,7 @@ export const CustomerService = {
       where: { phone: data.phone, deletedAt: null },
     });
     if (existing) {
-      const err = new Error('A customer with this phone number already exists');
-      (err as Error & { statusCode: number }).statusCode = 409;
-      throw err;
+      throw httpError('A customer with this phone number already exists', 409);
     }
 
     // Also check soft-deleted records to avoid unique constraint violation on phone
@@ -38,9 +37,7 @@ export const CustomerService = {
       where: { phone: data.phone },
     });
     if (existingAny) {
-      const err = new Error('A customer with this phone number already exists');
-      (err as Error & { statusCode: number }).statusCode = 409;
-      throw err;
+      throw httpError('A customer with this phone number already exists', 409);
     }
 
     return prisma.customer.create({
@@ -53,12 +50,13 @@ export const CustomerService = {
   },
 
   /**
-   * Return all non-soft-deleted customers.
+   * Return all non-soft-deleted customers, including their non-soft-deleted vehicles.
    */
-  async findAll(prisma: PrismaClient): Promise<Customer[]> {
+  async findAll(prisma: PrismaClient): Promise<CustomerWithVehicles[]> {
     return prisma.customer.findMany({
       where: { deletedAt: null },
       orderBy: { createdAt: 'desc' },
+      include: { vehicles: { where: { deletedAt: null } } },
     });
   },
 
@@ -76,9 +74,7 @@ export const CustomerService = {
       },
     });
     if (!customer) {
-      const err = new Error('Customer not found');
-      (err as Error & { statusCode: number }).statusCode = 404;
-      throw err;
+      throw httpError('Customer not found', 404);
     }
     return customer;
   },
@@ -93,9 +89,7 @@ export const CustomerService = {
       where: { id, deletedAt: null },
     });
     if (!customer) {
-      const err = new Error('Customer not found');
-      (err as Error & { statusCode: number }).statusCode = 404;
-      throw err;
+      throw httpError('Customer not found', 404);
     }
 
     // If phone is being updated, check for conflicts
@@ -104,9 +98,7 @@ export const CustomerService = {
         where: { phone: data.phone },
       });
       if (conflicting) {
-        const err = new Error('A customer with this phone number already exists');
-        (err as Error & { statusCode: number }).statusCode = 409;
-        throw err;
+        throw httpError('A customer with this phone number already exists', 409);
       }
     }
 
@@ -129,9 +121,7 @@ export const CustomerService = {
       where: { id, deletedAt: null },
     });
     if (!customer) {
-      const err = new Error('Customer not found');
-      (err as Error & { statusCode: number }).statusCode = 404;
-      throw err;
+      throw httpError('Customer not found', 404);
     }
 
     return prisma.customer.update({
