@@ -10,16 +10,7 @@
 
 import { PrismaClient, Payment } from '@prisma/client';
 import { createEntry } from './AuditLogService';
-
-// ---------------------------------------------------------------------------
-// Helper: throw typed HTTP errors
-// ---------------------------------------------------------------------------
-
-function httpError(message: string, statusCode: number): Error {
-  const err = new Error(message) as Error & { statusCode: number };
-  err.statusCode = statusCode;
-  return err;
-}
+import { httpError } from '../utils/httpError';
 
 // ---------------------------------------------------------------------------
 // recordPayment
@@ -67,6 +58,15 @@ export async function recordPayment(
     // 3. Validate amount > 0 (defensive — also checked before transaction)
     if (data.amount <= 0) {
       throw httpError('amount must be a positive number', 400);
+    }
+
+    // Guard: overpayment check
+    const remaining = workOrder.totalAmount - workOrder.paidAmount;
+    if (data.amount > remaining) {
+      throw httpError(
+        `Payment amount (${data.amount}) exceeds remaining balance (${remaining})`,
+        400,
+      );
     }
 
     // 4. Create the Payment row

@@ -5,6 +5,7 @@ import CustomerDetailPage from './pages/CustomerDetailPage'
 import VehicleDetailPage from './pages/VehicleDetailPage'
 import WorkOrdersPage from './pages/WorkOrdersPage'
 import WorkOrderDetailPage from './pages/WorkOrderDetailPage'
+import LoginPage from './pages/LoginPage'
 
 function ServicesPage() {
   return <div>Catalog</div>
@@ -13,6 +14,7 @@ function ServicesPage() {
 function App() {
   return (
     <Routes>
+      <Route path="/login" element={<LoginPage />} />
       <Route path="/" element={<Layout />}>
         <Route index element={<Navigate to="/customers" replace />} />
         <Route path="customers" element={<CustomersPage />} />

@@ -117,6 +117,25 @@ export function transition(
 }
 
 /**
+ * Returns true when `to` is earlier in the main chain than `from`, indicating
+ * the caller should attempt a rollback rather than a forward transition.
+ *
+ * OnHold is treated as equivalent to InProgress (index 2), matching
+ * fromChainIndex() logic above. OnHold and Cancelled are never valid rollback
+ * targets (not in MAIN_CHAIN), so they return false.
+ */
+export function isRollbackTransition(
+  from: WorkOrderStatus,
+  to: WorkOrderStatus,
+): boolean {
+  const fromIdx = fromChainIndex(from);
+  const toIdx = toChainIndex(to);
+  if (toIdx === -1) return false;
+  if (fromIdx === -1) return false;
+  return toIdx < fromIdx;
+}
+
+/**
  * Attempt an admin-only backward rollback transition.
  *
  * Guards applied:
