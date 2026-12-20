@@ -231,7 +231,7 @@ frontend/src/
 
 ### INC-04 — Service & Part Catalog API
 
-**Status:** pending
+**Status:** completed
 
 **Goal:** Implement full CRUD for the price-list (`Service`) and inventory catalog (`Part`).
 
@@ -255,6 +255,34 @@ frontend/src/
 3. Only `ADMIN` or `ADVISOR` role can create/update/delete catalog entries.
 4. `npm --prefix backend test` passes catalog tests.
 5. `npm --prefix backend run build` exits 0.
+
+---
+
+### INC-04a — Catalog Test Cleanup Fix (soft-delete compliance)
+
+**Status:** pending
+
+**Goal:** Fix `backend/tests/catalog.test.ts` so that all `Customer` and `Vehicle` records created during the test suite are cleaned up via soft-delete (`updateMany` with `{ deletedAt: new Date() }`) rather than hard-delete, bringing the test file into compliance with CLAUDE.md's global constraint. The production route files (`services.ts`, `parts.ts`) are already correct and must NOT be modified.
+
+**Dependencies:** INC-04.
+
+**Root Cause (from 3-attempt failure history):**
+- Attempt 1: `DELETE /api/services/:id` and `DELETE /api/parts/:id` silently nulled `LineItem` FK references (Prisma `SetNull` behaviour) instead of returning HTTP 409 when referenced.
+- Attempt 2: A `lineItem.count` guard was added to both delete handlers but no test verified it; TODO comments deferred the test, violating project rules.
+- Attempt 3: Guard tests were added with a full `Customer -> Vehicle -> WorkOrder -> LineItem` fixture chain, but `afterAll` cleanup at lines 111-114 and `beforeEach` cleanup inside the "when service has line items" and "when part has line items" describe blocks (around lines 418-420 and 849-851) used `testPrisma.vehicle.deleteMany(...)` and `testPrisma.customer.deleteMany(...)` — hard-deletes of `Customer`/`Vehicle`, which is forbidden by CLAUDE.md.
+
+**Scope / Key Files:**
+- `backend/tests/catalog.test.ts` — the ONLY file to change.
+  - `afterAll` (around lines 111-114): replace `testPrisma.vehicle.deleteMany(...)` and `testPrisma.customer.deleteMany(...)` with `testPrisma.vehicle.updateMany({ where: { id: { in: <ids> } }, data: { deletedAt: new Date() } })` and the equivalent for customers. Guard each call with an ID filter: `ids.filter((id): id is string => typeof id === 'string')`.
+  - `beforeEach` inside "when service has line items" (around lines 418-420): replace any `vehicle.deleteMany` / `customer.deleteMany` with `updateMany`-based soft-deletes — OR switch to per-run unique identifiers (e.g., `` vin: `DEL-SVC-${Date.now()}` ``) so no cleanup is needed between iterations.
+  - `beforeEach` inside "when part has line items" (around lines 849-851): same treatment as above.
+  - No other logic changes: guard conditions, HTTP assertions, and all other DB cleanup (`employee.deleteMany`, `workOrder.deleteMany`, `lineItem.deleteMany`, `service.deleteMany`, `part.deleteMany`) remain as-is.
+
+**Completion Criteria:**
+1. `grep -n "deleteMany" backend/tests/catalog.test.ts` shows zero lines that reference `customer` or `vehicle` as the model being deleted (only `employee`, `workOrder`, `lineItem`, `service`, and `part` deleteMany calls are permitted).
+2. `npm --prefix backend test` passes all 128 tests on the FIRST run.
+3. `npm --prefix backend test` passes all 128 tests on the SECOND consecutive run without any manual DB cleanup (determinism check).
+4. `npm --prefix backend run build` exits 0.
 
 ---
 
@@ -587,3 +615,4 @@ The `EmployeeRole` enum (`ADMIN`, `ADVISOR`, `MECHANIC`) has no `CUSTOMER` varia
 | 2026-12-18 | Mode 1 - Initial Planning | INC-01 through INC-14 | Created initial 14-increment plan covering Prisma schema, auth, CRUD APIs, state machine, payments, audit log, RBAC, and full frontend implementation. |
 | 2026-12-20 | Mode 3 - Escalation | INC-03 | INC-03 failed 3 times due to test infrastructure issues (not route logic). Root causes: (1) fixed VINs collide on second run because soft-deleted rows still hold the unique index; (2) undefined IDs pushed into afterAll cleanup arrays cause PrismaClientValidationError. Resolution: inserted INC-03a (pending) to fix beforeAll DB-reset and afterAll ID-guard in both test files. Updated dependencies of INC-06, INC-09, INC-11, INC-13 to include INC-03a. |
 | 2026-12-20 | Mode 2 - Forward Validation | INC-04 through INC-09 | Validated remaining pending increments after INC-01, INC-02, INC-03, INC-03a. Deviations documented: (1) Prisma 7 LibSQL adapter required in all PrismaClient instantiations including test files — added "Discovered Deviations" subsection to Architecture and "Implementation Notes" to INC-04 and INC-05. (2) CRITICAL gap in INC-09: EmployeeRole enum has no CUSTOMER variant and Customer entity has no passwordHash, making completion criteria #4 (customer auth) unimplementable with current schema — INC-09 updated to defer CUSTOMER auth and scope down permission matrix to ADMIN/ADVISOR/MECHANIC only. (3) @types/express v5 params cast pattern and Service/Part hard-delete allowance noted in INC-04. No increment order changes; no new increments added. |
+| 2026-12-20 | Mode 3 - Escalation | INC-04 | INC-04 failed 3 times. Attempts 1-2 failed code review (missing 409 guard, then missing guard test). Attempt 3 introduced the guard tests but used hard-deletes of Customer/Vehicle in afterAll and beforeEach cleanup, violating CLAUDE.md's global non-negotiable constraint. Production route files (services.ts, parts.ts) are correct; only catalog.test.ts cleanup is broken. Resolution: inserted INC-04a (pending, depends on INC-04) to replace all Customer/Vehicle deleteMany calls in catalog.test.ts with updateMany soft-deletes (or per-run unique identifiers). INC-05+ dependencies unchanged. |
