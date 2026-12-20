@@ -163,3 +163,53 @@
   - `backend/tests/customers.test.ts` — afterAll: replaced `updateMany` for vehicles with per-ID `update` that sets `deletedAt` + unique cleanup `vin`; added undefined-ID filter for both ID arrays
   - `backend/tests/vehicles.test.ts` — afterAll: same changes
 - Build result: `npm --prefix backend run build` exits 0 (no TypeScript errors)
+
+## INC-05 — WorkOrder State Machine
+- Status: completed
+- Date: 2026-12-20
+- Outcome: WorkOrderStateMachine and AuditLogService implemented; 30 new state machine tests all passing; all 158 backend tests pass on consecutive runs.
+- Tests: 30 new state machine tests + 128 prior = 158 total (all passing on first and second consecutive run)
+- Notes:
+  1. `ON_HOLD → IN_PROGRESS` correctly identified as a valid FORWARD transition (it appears in `FORWARD_TRANSITIONS[ON_HOLD]`) even though `IN_PROGRESS` has a lower index in `STATUS_ORDER` than `ON_HOLD`. The rollback detection was fixed to use `isRollback = targetIdx < currentIdx && !isInForwardTable` so that any transition explicitly listed in the forward table is never treated as a rollback.
+  2. `AuditLogService.record` uses `Prisma.TransactionClient` (from `@prisma/client`) as the `tx` parameter type, matching what `prisma.$transaction(async (tx) => ...)` supplies.
+  3. Test infrastructure follows the established pattern: unique per-run employee emails (`sm-admin-${runId}@testexample.com`), `upsert` for employees, soft-delete for Customer/Vehicle in afterAll with VIN reset, hard-delete for WorkOrders/AuditLogs/Employees.
+  4. `CANCEL_FORBIDDEN_FROM` check is applied before any backward/rollback detection, ensuring even ADMIN cannot cancel from IN_PROGRESS, ON_HOLD, READY, PAID, or CLOSED.
+  5. The `reason` parameter doubles as `cancelReason` (stored on WorkOrder) when transitioning to CANCELLED.
+- Files changed:
+  - `backend/src/services/AuditLogService.ts` — new file: static `record(tx, workOrderId, actorId, action, fromValue?, toValue?, reason?)` method
+  - `backend/src/services/WorkOrderStateMachine.ts` — new file: `WorkOrderStateMachineError`, `FORWARD_TRANSITIONS`, `CANCEL_FORBIDDEN_FROM`, `STATUS_ORDER`, `WorkOrderStateMachine.transition()`
+  - `backend/tests/stateMachine.test.ts` — new file: 30 integration tests covering all branches
+- Build result: `npm --prefix backend run build` exits 0 (no TypeScript errors)
+- Test result: 158/158 tests pass on first and second consecutive run
+
+## INC-05 — Code Review Fix (Retry 2, 2026-12-20)
+- Status: all blocking and minor issues resolved
+- Issues fixed:
+  1. MAJOR: Moved re-read and ALL guard evaluation INSIDE `prisma.$transaction(async (tx) => { ... })`. Previously guards ran on the caller-supplied `workOrder` object before the transaction began, allowing two concurrent calls to both pass guards with stale data. Fix: re-read using `tx.workOrder.findUniqueOrThrow({ where: { id: workOrderInput.id } })` as the first statement inside the transaction; all guard logic now uses the freshly-read `workOrder`.
+  2. MAJOR: Added optimistic-lock check in the `update` where clause: `where: { id: workOrder.id, status: currentStatus }`. If the status was changed concurrently between the re-read and the update, Prisma throws P2025. This is caught and re-thrown as `WorkOrderStateMachineError('Concurrent transition detected', 409)`.
+  3. MINOR: Changed non-admin rollback rejection status code from 400 to 403 (the missing-reason case stays 400).
+- Files changed:
+  - `backend/src/services/WorkOrderStateMachine.ts` — moved re-read + all guards inside transaction; added optimistic-lock `where: { status: currentStatus }`; added P2025 catch; changed non-admin rollback status code to 403; renamed outer parameter to `workOrderInput` for clarity.
+- Build result: `npm --prefix backend run build` exits 0 (no TypeScript errors)
+- Test result: 158/158 tests pass on first and second consecutive run
+
+## INC-05 — Code Review Fix (Retry 3, 2026-12-20)
+- Status: all issues resolved; 100% branch coverage achieved
+- Issues fixed:
+  1. MAJOR (coverage): Installed `@vitest/coverage-v8@3.2.7` (matching vitest@3.2.7) and added `coverage: { provider: 'v8', include: ['src/services/WorkOrderStateMachine.ts'], thresholds: { branches: 100 } }` to `backend/vitest.config.ts`.
+  2. MAJOR (coverage): Added try/catch around `tx.workOrder.findUniqueOrThrow` in `WorkOrderStateMachine.ts`. P2025 errors are now converted to `WorkOrderStateMachineError('Work order not found', 404)`. Non-P2025 errors re-throw.
+  3. MAJOR (statusCode 403): Updated 3 non-admin rollback tests in `stateMachine.test.ts` from `rejects.toThrow()` pattern to `.catch(e => e)` with `expect(error.statusCode).toBe(403)` assertions.
+  4. MAJOR (stale-snapshot): Added regression test verifying the state machine re-reads status from DB (not from the caller-supplied `workOrderInput`): a stale snapshot with `status: 'APPOINTMENT'` on a DB-side `IN_PROGRESS` work order correctly triggers "Cannot cancel from IN_PROGRESS" error.
+  5. MAJOR (branch coverage — P2025 on update): Added mock-based test using `vi.spyOn(prisma, '$transaction')` to inject a P2025 error on `tx.workOrder.update`, verifying the concurrent-transition catch returns statusCode 409.
+  6. MAJOR (branch coverage — non-P2025 re-throw from update): Added mock-based test verifying non-P2025 errors from `tx.workOrder.update` are re-thrown as-is.
+  7. MAJOR (branch coverage — non-P2025 re-throw from findUniqueOrThrow): Added mock-based test verifying non-P2025 errors from `tx.workOrder.findUniqueOrThrow` are re-thrown as-is.
+  8. MINOR (branch coverage — 'none' in error message): Added test for `CLOSED → CLOSED` transition which produces `validNextStates = []` and exercises the `|| 'none'` fallback in the error message template.
+  9. FIX (test ordering): Mock-based tests (which spy on `prisma.$transaction`) must run AFTER all real-DB tests in the same file. PrismaLibSql adapter's `$transaction` method does not survive `mockRestore()` cleanly, causing TypeError in subsequent real-DB calls. Fixed by placing all real-DB tests (404 test, stale-snapshot test) before the `vi.spyOn` mock tests in the describe block.
+- Files changed:
+  - `backend/package.json` — added `@vitest/coverage-v8@3.2.7` to devDependencies
+  - `backend/vitest.config.ts` — added `coverage` section with v8 provider, include filter, and 100% branch threshold
+  - `backend/src/services/WorkOrderStateMachine.ts` — wrapped `findUniqueOrThrow` in try/catch; P2025 → 404 WorkOrderStateMachineError; non-P2025 re-thrown
+  - `backend/tests/stateMachine.test.ts` — added `vi`, `Prisma` imports and `import prisma from '../src/prisma'`; updated 3 non-admin rollback tests with statusCode 403 assertion; added 6 new tests (404, stale-snapshot, 'none' message, 3 mock-based error handling tests); restructured test order (real-DB before mock)
+- Build result: `npm --prefix backend run build` exits 0 (no TypeScript errors)
+- Test result (with coverage): 164/164 tests pass on first and second consecutive run; WorkOrderStateMachine.ts branch coverage 100%
+- Test result (without coverage): 164/164 tests pass on third consecutive run

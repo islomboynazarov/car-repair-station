@@ -288,7 +288,7 @@ frontend/src/
 
 ### INC-05 — WorkOrder State Machine
 
-**Status:** pending
+**Status:** completed
 
 **Goal:** Implement `WorkOrderStateMachine` as the sole module controlling all status transitions, with full unit test coverage of valid edges, invalid skips, guards, and rollbacks.
 

@@ -14,5 +14,12 @@ export default defineConfig({
       DATABASE_URL: 'file:./prisma/test.db',
       JWT_SECRET: 'test-secret-key-for-testing',
     },
+    coverage: {
+      provider: 'v8',
+      include: ['src/services/WorkOrderStateMachine.ts'],
+      thresholds: {
+        branches: 100,
+      },
+    },
   },
 });
