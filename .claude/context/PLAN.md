@@ -86,7 +86,7 @@ frontend/src/
 
 ### INC-01 — Prisma Schema & Database Setup
 
-**Status:** pending
+**Status:** completed
 
 **Goal:** Define the full relational schema (all entities, foreign keys, indexes, soft-delete fields), install `@prisma/client`, and run the initial migration so subsequent increments have a working database.
 
