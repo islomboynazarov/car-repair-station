@@ -36,3 +36,37 @@
   - `backend/src/prisma.ts` — switched to PrismaLibSql adapter pattern
   - `.gitignore` — added db/env/dist/node_modules patterns
   - `backend/.env.example` — new file with example env vars
+
+## INC-02 — Auth Middleware & Employee Seed
+- Status: completed
+- Date: 2026-12-20
+- Outcome: JWT auth middleware, login endpoint, seed script, and auth tests all passing.
+- Tests: 12/12 auth tests pass (vitest run)
+- Notes: Added email field to Employee model via migration (add-employee-email). Prisma 7 seed config is in `prisma.config.ts` (migrations.seed), not package.json. Vitest env vars set in `vitest.config.ts` to ensure test DB is used before module-level code runs.
+- Files changed:
+  - `backend/prisma/schema.prisma` — added `email String @unique` to Employee model
+  - `backend/prisma/migrations/20261220071526_add_employee_email/migration.sql` — new migration
+  - `backend/prisma.config.ts` — added `migrations.seed` for Prisma 7 seed command
+  - `backend/package.json` — added jsonwebtoken, bcryptjs, zod (deps); @types/jsonwebtoken, @types/bcryptjs, supertest, @types/supertest (devDeps); prisma.seed script entry
+  - `backend/src/middleware/auth.ts` — new file: verifyToken middleware and requireRole factory
+  - `backend/src/routes/auth.ts` — new file: POST /api/auth/login with zod validation
+  - `backend/prisma/seed.ts` — new file: seeds 3 employees (ADMIN, ADVISOR, MECHANIC)
+  - `backend/src/index.ts` — added dotenv/config import and mounted authRouter at /api/auth
+  - `backend/tests/auth.test.ts` — new file: 12 tests covering all completion criteria
+  - `backend/vitest.config.ts` — new file: sets DATABASE_URL and JWT_SECRET for tests
+- Build result: `npm --prefix backend run build` exits 0 (no TypeScript errors)
+
+## INC-02 — Code Review Fixes (Retry 2, 2026-12-20)
+- Status: all issues resolved
+- Issues fixed:
+  1. MAJOR: Wrapped `prisma.employee.findUnique` and `bcrypt.compare` calls in try/catch in `backend/src/routes/auth.ts`; returns `500 Internal server error` on failure (Express 4 does not forward unhandled promise rejections)
+  2. MAJOR: Added global Express error handler (4-arg form) to `backend/src/index.ts` after all routes; imported `NextFunction` from express
+  3. MINOR: Replaced hardcoded `cwd: '/Users/islomboynazarov/...'` in `backend/tests/auth.test.ts` with `cwd: path.resolve(__dirname, '..')` using `import path from 'path'`
+  4. MINOR: Untracked `backend/prisma/test.db` from git index via `git rm --cached`
+  5. MINOR: Untracked `backend/dist/` (all 40 files) from git index via `git rm -r --cached`
+- Files changed:
+  - `backend/src/routes/auth.ts` — added try/catch around async DB/bcrypt calls
+  - `backend/src/index.ts` — added global error handler; imported NextFunction
+  - `backend/tests/auth.test.ts` — replaced hardcoded cwd path; added `import path from 'path'`
+- Build result: `npm --prefix backend run build` exits 0 (no TypeScript errors)
+- Test result: 12/12 tests pass (`npm --prefix backend test`)

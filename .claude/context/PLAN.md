@@ -121,7 +121,7 @@ frontend/src/
 
 ### INC-02 — Auth Middleware & Employee Seed
 
-**Status:** pending
+**Status:** completed
 
 **Goal:** Add JWT-based authentication, a `/api/auth/login` endpoint that accepts employee credentials, and a seed script that creates one employee per role for local development and testing.
 

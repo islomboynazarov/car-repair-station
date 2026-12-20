@@ -72,6 +72,7 @@ model Vehicle {
 model Employee {
   id             String       @id @default(cuid())
   fullName       String
+  email          String       @unique
   role           EmployeeRole
   hourlyRate     Float
   specialization String?
