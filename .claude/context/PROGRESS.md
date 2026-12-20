@@ -306,6 +306,27 @@
 - Test result (run 2): 208/208 tests pass
 - Test result (run 3, determinism confirmed): 208/208 tests pass
 
+## INC-07 — Payment API
+- Status: completed
+- Date: 2026-12-20
+- Outcome: Payment recording and listing endpoints implemented; zero-balance PAID transition guard verified end-to-end. 15 new tests pass on first and second consecutive run.
+- Tests: 15 new payment tests + 208 prior = 223 total (all passing on both runs)
+- Notes:
+  1. `paymentsRouter` mounted separately at `/api/work-orders` in `index.ts` (after `workOrdersRouter`). The router handles `/:id/payments` paths — no route overlap since `workOrdersRouter`'s `GET /:id` only matches a single path segment.
+  2. All DB mutations in `POST /:id/payments` are wrapped in a single `prisma.$transaction` per CLAUDE.md: paidAmount update + Payment create + AuditLog write are atomic.
+  3. `PaymentError` class (local to payments.ts) is thrown inside the transaction; caught in the outer try/catch to map 404/400 HTTP codes cleanly.
+  4. Overpayment guard: `newPaid > workOrder.totalAmount` → 400 `{ error: 'Payment would exceed total amount' }`.
+  5. AuditLog action is `'AMOUNT_CHANGE'`, consistent with TotalCalculator convention from INC-06.
+  6. PAID transition guard tests use work orders created directly in READY status via testPrisma with specific totalAmount/paidAmount values; the state machine re-reads from DB inside its own transaction, so the values are authoritative.
+  7. afterAll cleanup order: payments → audit logs → line items → work orders → soft-delete vehicle (with VIN rename) → soft-delete customer → hard-delete employees. This order respects all FK constraints.
+- Files changed:
+  - `backend/src/routes/payments.ts` — new file: POST and GET handlers for `/:id/payments`
+  - `backend/src/index.ts` — imported paymentsRouter; mounted at `/api/work-orders`
+  - `backend/tests/payments.test.ts` — new file: 15 tests covering all 8 completion criteria scenarios
+- Build result: `npm --prefix backend run build` exits 0 (no TypeScript errors)
+- Test result (run 1): 223/223 tests pass
+- Test result (run 2, determinism): 223/223 tests pass
+
 ## INC-06a — Retry 3: PID-based unique DB per test invocation (2026-12-20)
 - Status: completed
 - Date: 2026-12-20
@@ -325,3 +346,32 @@
   - Process A: 208/208 tests pass
   - Process B: 208/208 tests pass
   - Both ran concurrently without any conflicts
+
+## INC-07 — Payment API (Retry 2: Float arithmetic fix, 2026-12-20)
+- Status: completed (all MAJOR code-review issues resolved)
+- Date: 2026-12-20
+- Issues fixed:
+  1. MAJOR (payments.ts — float arithmetic): Replaced raw `oldPaid + amount` with cent-based arithmetic. Computed `totalCents`, `oldPaidCents`, `amountCents` as `Math.round(x * 100)`, compared `newPaidCents > totalCents`, then set `newPaid = newPaidCents / 100`. Eliminates IEEE 754 false failures like `0.1 + 0.2 = 0.30000000000000004`.
+  2. MAJOR (WorkOrderStateMachine.ts — PAID guard): Replaced `balance !== 0` float comparison with `balanceCents !== 0` where `balanceCents = Math.round(totalAmount * 100) - Math.round(paidAmount * 100)`. Prevents float residue from blocking a legitimately-zero balance.
+  3. NEW TEST (payments.test.ts): Added "handles floating-point amounts correctly (0.1 + 0.2 = 0.3)" regression test. Records two payments (0.1 + 0.2) on a totalAmount=0.3 work order; asserts neither payment returns 400 and the PAID transition succeeds.
+- Files changed:
+  - `backend/src/routes/payments.ts` — overpayment guard now uses cent-based math
+  - `backend/src/services/WorkOrderStateMachine.ts` — PAID guard now uses cent-based math
+  - `backend/tests/payments.test.ts` — added 1 new floating-point regression test (total 16 payment tests)
+- Build result: `npm --prefix backend run build` exits 0 (no TypeScript errors)
+- Test result (run 1): 224/224 tests pass
+- Test result (run 2, determinism): 224/224 tests pass
+
+## INC-07 — Payment API (Retry 3: Optimistic lock for concurrent payment race, 2026-12-20)
+- Status: completed (MAJOR code-review issue resolved)
+- Date: 2026-12-20
+- Issue fixed:
+  1. MAJOR (payments.ts — concurrent payment race): Replaced `tx.workOrder.update` with `tx.workOrder.updateMany({ where: { id: workOrderId, paidAmount: oldPaid } })`. If `updateResult.count === 0`, throws `PaymentError(409, 'Concurrent payment detected, please retry')`. After the conditional update, re-reads the work order with `tx.workOrder.findUniqueOrThrow` so the response always reflects the authoritative DB state. Added TODO comment explaining why true concurrency tests aren't feasible under SQLite (single-writer).
+- Tests added (1 new describe block with 1 new test, total 17 payment tests, 225 total):
+  - `payments.test.ts` — `Optimistic lock — concurrent payment detection` describe block with comments explaining SQLite single-writer limitation and a TODO for PostgreSQL migration. Added 1 test: "successive payments each succeed independently (guard does not interfere)" verifying the happy path remains unaffected by the optimistic lock.
+- Files changed:
+  - `backend/src/routes/payments.ts` — replaced `workOrder.update` with `workOrder.updateMany` + count check; added `findUniqueOrThrow` re-read; added TODO comment
+  - `backend/tests/payments.test.ts` — added `Optimistic lock` describe block with 1 test
+- Build result: `npm --prefix backend run build` exits 0 (no TypeScript errors)
+- Test result (run 1): 225/225 tests pass
+- Test result (run 2, determinism): 225/225 tests pass
