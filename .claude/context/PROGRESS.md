@@ -193,6 +193,69 @@
 - Build result: `npm --prefix backend run build` exits 0 (no TypeScript errors)
 - Test result: 158/158 tests pass on first and second consecutive run
 
+## INC-06 — WorkOrder & LineItem API
+- Status: completed
+- Date: 2026-12-20
+- Outcome: WorkOrder CRUD, status transitions, LineItem CRUD with TotalCalculator, MECHANIC ownership guard. 35 new tests pass on first and second consecutive run.
+- Tests: 35 new work order tests + 164 prior = 199 total (all passing on first and second consecutive run)
+- Notes:
+  1. `TotalCalculator.recalculate(tx, workOrderId, actorId)` sums all LineItem.subtotal values inside the caller's transaction and writes an AMOUNT_CHANGE AuditLog entry if the total changed. No write if total is unchanged.
+  2. `lineItemsRouter` uses `Router({ mergeParams: true })` and is mounted at `/:id/line-items` inside `workOrdersRouter`. index.ts only mounts `workOrdersRouter`.
+  3. All line-item POST/PATCH/DELETE handlers wrap their DB mutations in `prisma.$transaction` to ensure TotalCalculator runs atomically with the mutation.
+  4. Mechanic restriction: if `actor.role === 'MECHANIC'` and `workOrder.mechanicId !== actor.sub` → 403 `{ error: 'Not assigned to this work order' }`.
+  5. The transition route (`POST /:id/transition`) is restricted to ADMIN/ADVISOR for INC-06. MECHANIC access will be added in INC-09 per the RBAC permission matrix.
+  6. `WorkOrderStateMachine.transition()` is called only from the transition route; no status update logic lives in routes or controllers.
+- Files changed:
+  - `backend/src/services/TotalCalculator.ts` — new file: static `recalculate(tx, workOrderId, actorId)` method
+  - `backend/src/routes/workOrders.ts` — new file: GET/POST list+create, GET/PATCH/POST(transition) by ID, mounts lineItemsRouter at /:id/line-items
+  - `backend/src/routes/lineItems.ts` — new file: POST/PATCH/DELETE line items with mechanic ownership guard and TotalCalculator in transactions
+  - `backend/src/index.ts` — added import and mount of workOrdersRouter at /api/work-orders
+  - `backend/tests/workOrders.test.ts` — new file: 35 tests covering all 8 completion criteria
+- Build result: `npm --prefix backend run build` exits 0 (no TypeScript errors)
+- Test result: 199/199 tests pass on first and second consecutive run
+
+## INC-06 — Code Review Fix (Retry 2, 2026-12-20)
+- Status: all 4 MAJOR blocking issues resolved
+- Issues fixed:
+  1. MAJOR (Fix 1 — SQLite timeouts): Created `backend/tests/globalSetup.ts` that runs `npx prisma migrate deploy` ONCE before all test files. Added `globalSetup: ['./tests/globalSetup.ts']` to `backend/vitest.config.ts`. Removed the `execSync migrate deploy` call and its now-unused `execSync`/`path` imports from all 6 test files: `auth.test.ts`, `catalog.test.ts`, `customers.test.ts`, `vehicles.test.ts`, `stateMachine.test.ts`, `workOrders.test.ts`. (Note: `workOrders.test.ts` already had `$disconnect()` in its `afterAll`.)
+  2. MAJOR (Fix 2 — immutable status guard): Added `IMMUTABLE_STATUSES = ['PAID', 'CLOSED', 'CANCELLED']` check in all three line item handlers (POST, PATCH, DELETE) in `backend/src/routes/lineItems.ts` — after the mechanic restriction check and before any DB mutation. Returns 409 with descriptive error message.
+  3. MAJOR (Fix 3 — FK validation): Added `service`, `part`, and `employee` existence checks in the POST handler of `backend/src/routes/lineItems.ts`. Returns 404 for unknown `serviceId`, `partId`, or `performerId`.
+  4. MAJOR (Fix 4 — vehicleId / advisorId / mechanicId): In `backend/src/routes/workOrders.ts` POST handler: (4a) added `vehicle.findUnique` check returning 404 if not found or soft-deleted; (4b) removed `advisorId` from the zod schema and set `advisorId = req.user!.sub` from the JWT instead; (4c) added `employee.findUnique` check for `mechanicId` returning 404 if not found.
+- Tests added (6 new, total 205):
+  - `workOrders.test.ts` — `POST /api/work-orders — vehicleId and mechanicId validation`: 3 tests (non-existent vehicleId → 404, soft-deleted vehicleId → 404, non-existent mechanicId → 404)
+  - `workOrders.test.ts` — `LineItem immutable status guard`: 3 tests (CLOSED → 409, PAID → 409, CANCELLED → 409)
+- Build result: `npm --prefix backend run build` exits 0 (no TypeScript errors)
+- Test result (run 1): 205/205 tests pass
+- Test result (run 2, determinism): 205/205 tests pass
+- Files changed:
+  - `backend/tests/globalSetup.ts` — new file: runs migrate once
+  - `backend/vitest.config.ts` — added `globalSetup` entry
+  - `backend/tests/workOrders.test.ts` — removed execSync migrate call; added 6 new validation tests
+  - `backend/tests/auth.test.ts` — removed execSync migrate call
+  - `backend/tests/catalog.test.ts` — removed execSync migrate call
+  - `backend/tests/customers.test.ts` — removed execSync migrate call
+  - `backend/tests/vehicles.test.ts` — removed execSync migrate call
+  - `backend/tests/stateMachine.test.ts` — removed execSync migrate call
+  - `backend/src/routes/lineItems.ts` — added IMMUTABLE_STATUSES guard in POST/PATCH/DELETE; added serviceId/partId/performerId FK validation in POST
+  - `backend/src/routes/workOrders.ts` — removed advisorId from schema; added vehicleId soft-delete check; added mechanicId existence check; set advisorId from JWT
+
+## INC-06 — Code Review Fix (Retry 3, 2026-12-20)
+- Status: all MAJOR and MINOR blocking issues resolved
+- Issues fixed:
+  1. MAJOR (Fix 1 — mechanicId validation on PATCH): Added `prisma.employee.findUnique` check in the PATCH handler of `backend/src/routes/workOrders.ts`, after the work order existence check and before `prisma.workOrder.update`. Returns 404 `{ error: 'Mechanic not found' }` for unknown mechanicId values, preventing FK constraint violations.
+  2. MAJOR (Fix 2 — query param validation on GET /): Added `getWorkOrdersQuerySchema` (zod schema with `z.nativeEnum(WorkOrderStatus)` for status and `refine` date guards for dateFrom/dateTo) at module level in `backend/src/routes/workOrders.ts`. The GET handler now calls `getWorkOrdersQuerySchema.safeParse(req.query)` and returns 400 `{ error: 'Validation error', details }` before attempting DB access.
+  3. MINOR (MINOR-2 — IMMUTABLE_STATUSES extraction): Moved `const IMMUTABLE_STATUSES = ['PAID', 'CLOSED', 'CANCELLED']` to module level in `backend/src/routes/lineItems.ts` and removed the three duplicate inline declarations from within the POST, PATCH, and DELETE handlers.
+- Tests added (3 new, total 208):
+  - `workOrders.test.ts` — `PATCH /api/work-orders/:id — mechanicId validation`: 1 test (nonexistent mechanicId → 404)
+  - `workOrders.test.ts` — `GET /api/work-orders — query param validation`: 2 tests (invalid status → 400, invalid dateFrom → 400)
+- Build result: `npm --prefix backend run build` exits 0 (no TypeScript errors)
+- Test result (run 1): 208/208 tests pass
+- Test result (run 2, determinism): 208/208 tests pass
+- Files changed:
+  - `backend/src/routes/workOrders.ts` — added `getWorkOrdersQuerySchema`; GET handler now validates query params before DB; PATCH handler validates mechanicId after WO existence check
+  - `backend/src/routes/lineItems.ts` — moved IMMUTABLE_STATUSES to module level; removed 3 inline declarations
+  - `backend/tests/workOrders.test.ts` — added 3 new tests for the two MAJOR fixes
+
 ## INC-05 — Code Review Fix (Retry 3, 2026-12-20)
 - Status: all issues resolved; 100% branch coverage achieved
 - Issues fixed:

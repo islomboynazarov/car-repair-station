@@ -2,8 +2,6 @@ import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import bcrypt from 'bcryptjs';
 import { PrismaClient, WorkOrder, Employee, WorkOrderStatus, Prisma } from '@prisma/client';
 import { PrismaLibSql } from '@prisma/adapter-libsql';
-import { execSync } from 'child_process';
-import path from 'path';
 import prisma from '../src/prisma';
 import {
   WorkOrderStateMachine,
@@ -99,12 +97,6 @@ async function getLatestAuditLog(workOrderId: string) {
 // ─── beforeAll / afterAll ─────────────────────────────────────────────────────
 
 beforeAll(async () => {
-  execSync('npx prisma migrate deploy', {
-    cwd: path.resolve(__dirname, '..'),
-    env: { ...process.env },
-    stdio: 'pipe',
-  });
-
   // Upsert test employees (safe on repeated runs; unique email per run avoids conflicts)
   for (const def of testEmployeeDefs) {
     const passwordHash = await bcrypt.hash(def.password, 10);

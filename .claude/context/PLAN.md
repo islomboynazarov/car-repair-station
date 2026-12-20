@@ -341,7 +341,7 @@ Admin rollbacks: any state -> any earlier state, requires `reason`.
 
 ### INC-06 — WorkOrder & LineItem API
 
-**Status:** pending
+**Status:** completed
 
 **Goal:** Implement CRUD for `WorkOrder` and `LineItem`, including automatic `totalAmount` recalculation inside a DB transaction whenever line items change.
 
@@ -377,13 +377,57 @@ Admin rollbacks: any state -> any earlier state, requires `reason`.
 
 ---
 
+### INC-06a — WorkOrder Test Infrastructure Fix (determinism)
+
+**Status:** pending
+
+**Goal:** Make the backend test suite fully deterministic across consecutive runs. The production code from INC-06 is correct; only the test infrastructure causes non-determinism.
+
+**Dependencies:** INC-06.
+
+**Root Cause (from 3-attempt failure history):**
+1. `globalSetup.ts` runs `migrate deploy` but does NOT delete the existing `test.db` first. Run 2 therefore starts with leftover data from Run 1, causing unique-constraint collisions and timeout errors on employee upserts.
+2. `catalog.test.ts` `afterAll` deletes employees before ensuring that `LineItem` rows referencing those employees are cleaned up, triggering a foreign-key constraint violation.
+3. Cross-file data contamination: employees created by one test file conflict with upserts in other test files when leftover data persists.
+
+**Scope / Key Files:**
+- `backend/tests/globalSetup.ts` — delete `test.db` (and `-journal`, `-wal`, `-shm` variants) before running `npx prisma migrate deploy` so every test run begins with a clean database:
+  ```typescript
+  import { execSync } from 'child_process';
+  import path from 'path';
+  import fs from 'fs';
+
+  export default function setup() {
+    const testDbPath = path.resolve(__dirname, '../prisma/test.db');
+    for (const ext of ['', '-journal', '-wal', '-shm']) {
+      const f = testDbPath + ext;
+      if (fs.existsSync(f)) fs.unlinkSync(f);
+    }
+    execSync('npx prisma migrate deploy', {
+      cwd: path.resolve(__dirname, '..'),
+      env: { ...process.env },
+      stdio: 'pipe'
+    });
+  }
+  ```
+- `backend/tests/catalog.test.ts` `afterAll` — before deleting employees, delete all `LineItem` rows that reference those employees (`performerId: { in: guardEmployeeIds }`) and all `WorkOrder` rows created by guard tests, so the FK constraint is never violated. No production code changes.
+
+**No production source file is modified in this increment.**
+
+**Completion Criteria:**
+1. `npm --prefix backend test` passes all 208 tests on the FIRST run.
+2. `npm --prefix backend test` passes all 208 tests on the SECOND consecutive run without any manual DB cleanup (determinism check).
+3. `npm --prefix backend run build` exits 0.
+
+---
+
 ### INC-07 — Payment API
 
 **Status:** pending
 
 **Goal:** Implement payment recording and enforce the zero-balance guard before the `PAID` transition.
 
-**Dependencies:** INC-05, INC-06.
+**Dependencies:** INC-05, INC-06, INC-06a.
 
 **Scope / Key Files:**
 - `backend/src/routes/payments.ts` — `POST /api/work-orders/:id/payments`, `GET /api/work-orders/:id/payments`.
@@ -413,7 +457,7 @@ Admin rollbacks: any state -> any earlier state, requires `reason`.
 
 **Goal:** Expose audit log and vehicle visit history endpoints.
 
-**Dependencies:** INC-05, INC-06, INC-07.
+**Dependencies:** INC-05, INC-06, INC-06a, INC-07.
 
 **Scope / Key Files:**
 - `backend/src/routes/auditLog.ts` — `GET /api/work-orders/:id/audit-log`.
@@ -622,3 +666,4 @@ The `EmployeeRole` enum (`ADMIN`, `ADVISOR`, `MECHANIC`) has no `CUSTOMER` varia
 | 2026-12-20 | Mode 2 - Forward Validation | INC-04 through INC-09 | Validated remaining pending increments after INC-01, INC-02, INC-03, INC-03a. Deviations documented: (1) Prisma 7 LibSQL adapter required in all PrismaClient instantiations including test files — added "Discovered Deviations" subsection to Architecture and "Implementation Notes" to INC-04 and INC-05. (2) CRITICAL gap in INC-09: EmployeeRole enum has no CUSTOMER variant and Customer entity has no passwordHash, making completion criteria #4 (customer auth) unimplementable with current schema — INC-09 updated to defer CUSTOMER auth and scope down permission matrix to ADMIN/ADVISOR/MECHANIC only. (3) @types/express v5 params cast pattern and Service/Part hard-delete allowance noted in INC-04. No increment order changes; no new increments added. |
 | 2026-12-20 | Mode 3 - Escalation | INC-04 | INC-04 failed 3 times. Attempts 1-2 failed code review (missing 409 guard, then missing guard test). Attempt 3 introduced the guard tests but used hard-deletes of Customer/Vehicle in afterAll and beforeEach cleanup, violating CLAUDE.md's global non-negotiable constraint. Production route files (services.ts, parts.ts) are correct; only catalog.test.ts cleanup is broken. Resolution: inserted INC-04a (pending, depends on INC-04) to replace all Customer/Vehicle deleteMany calls in catalog.test.ts with updateMany soft-deletes (or per-run unique identifiers). INC-05+ dependencies unchanged. |
 | 2026-12-20 | Mode 2 - Forward Validation | INC-06 | Forward validation after INC-04, INC-04a, INC-05. INC-07 and INC-08 valid as-is. Added "Implementation Notes" to INC-06: (1) transition route must DB-fetch full WorkOrder before calling WorkOrderStateMachine.transition() — TypeScript requires the WorkOrder type even though the state machine re-reads internally; (2) transition route must catch WorkOrderStateMachineError and use err.statusCode (400/403/404/409) for the HTTP response; (3) TotalCalculator.recalculate must use action: 'AMOUNT_CHANGE' and accept an actorId parameter, consistent with INC-07 payment recording. No increment order or dependency changes. |
+| 2026-12-20 | Mode 3 - Escalation | INC-06 | INC-06 failed 3 times. Attempts 1-2 had production route code MAJORs (SQLite timeouts, missing FK validation, advisorId sourced from body, missing PATCH mechanicId, unvalidated GET query params). Attempt 3 fixed all production code (all code-review checks pass) but the test suite became non-deterministic: Run 1 passes 208/208; Run 2 fails because (a) globalSetup.ts does not delete test.db before migrate deploy so leftover data from Run 1 persists, (b) catalog.test.ts afterAll deletes employees before cleaning up LineItems that reference them (FK violation), (c) cross-file employee upserts timeout on a dirty database. Resolution: inserted INC-06a (pending, depends on INC-06) to fix globalSetup.ts (delete test.db before migrate deploy) and catalog.test.ts afterAll cleanup order. Updated INC-07 and INC-08 to depend on INC-06a. No production source files are modified in INC-06a. |

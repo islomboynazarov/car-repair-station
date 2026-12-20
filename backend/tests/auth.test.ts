@@ -3,8 +3,6 @@ import request from 'supertest';
 import bcrypt from 'bcryptjs';
 import { PrismaClient } from '@prisma/client';
 import { PrismaLibSql } from '@prisma/adapter-libsql';
-import { execSync } from 'child_process';
-import path from 'path';
 import app from '../src/index';
 import { verifyToken, requireRole } from '../src/middleware/auth';
 import express, { Request, Response } from 'express';
@@ -46,13 +44,6 @@ app.get('/api/test/protected', verifyToken, (_req: Request, res: Response) => {
 });
 
 beforeAll(async () => {
-  // Apply all migrations to the test database
-  execSync('npx prisma migrate deploy', {
-    cwd: path.resolve(__dirname, '..'),
-    env: { ...process.env },
-    stdio: 'pipe',
-  });
-
   // Seed test employees
   for (const emp of testEmployees) {
     const passwordHash = await bcrypt.hash(emp.password, 10);

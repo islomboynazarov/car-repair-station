@@ -6,6 +6,7 @@ import customersRouter from './routes/customers';
 import vehiclesRouter from './routes/vehicles';
 import servicesRouter from './routes/services';
 import partsRouter from './routes/parts';
+import workOrdersRouter from './routes/workOrders';
 
 const app = express();
 const PORT = process.env.PORT || 3001;
@@ -22,6 +23,8 @@ app.use('/api/customers', customersRouter);
 app.use('/api/vehicles', vehiclesRouter);
 app.use('/api/services', servicesRouter);
 app.use('/api/parts', partsRouter);
+// workOrdersRouter nests the lineItemsRouter at /:id/line-items internally
+app.use('/api/work-orders', workOrdersRouter);
 
 // Global error handler (must be AFTER all routes)
 app.use((err: Error, _req: Request, res: Response, _next: NextFunction) => {

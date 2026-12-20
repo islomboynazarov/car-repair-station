@@ -3,8 +3,6 @@ import request from 'supertest';
 import bcrypt from 'bcryptjs';
 import { PrismaClient } from '@prisma/client';
 import { PrismaLibSql } from '@prisma/adapter-libsql';
-import { execSync } from 'child_process';
-import path from 'path';
 import app from '../src/index';
 
 function createTestPrisma() {
@@ -43,12 +41,6 @@ const createdCustomerIds: string[] = [];
 let sharedCustomerId: string;
 
 beforeAll(async () => {
-  execSync('npx prisma migrate deploy', {
-    cwd: path.resolve(__dirname, '..'),
-    env: { ...process.env },
-    stdio: 'pipe',
-  });
-
   for (const emp of testEmployees) {
     const passwordHash = await bcrypt.hash(emp.password, 10);
     await testPrisma.employee.upsert({
