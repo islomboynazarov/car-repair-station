@@ -70,3 +70,59 @@
   - `backend/tests/auth.test.ts` — replaced hardcoded cwd path; added `import path from 'path'`
 - Build result: `npm --prefix backend run build` exits 0 (no TypeScript errors)
 - Test result: 12/12 tests pass (`npm --prefix backend test`)
+
+## INC-03 — Customer & Vehicle CRUD API
+- Status: completed
+- Date: 2026-12-20
+- Outcome: Full CRUD for Customer and Vehicle with soft-delete and search. All tests passing.
+- Tests: 66/66 total (28 customer tests + 26 vehicle tests + 12 auth tests). Customer tests: create/GET/PATCH/DELETE, soft-delete filtering, partial name/phone search, vehicles by customer, RBAC (mechanic 403 on writes). Vehicle tests: create/GET/PATCH/DELETE, duplicate VIN 409, soft-delete filtering, partial VIN/licensePlate search, RBAC (mechanic 403 on writes), 501 on history endpoint.
+- Notes:
+  1. `@types/express` v5 changed `ParamsDictionary` to `{ [key: string]: string | string[] }`, requiring explicit casts `req.params['id'] as string` in all route handlers.
+  2. SQLite database locking under parallel Vitest execution required adding `pool: 'forks'` with `singleFork: true` to `vitest.config.ts` so test files run sequentially.
+  3. `GET /api/vehicles/:id/history` returns 501 (deferred to INC-08).
+- Files changed:
+  - `backend/src/routes/customers.ts` — new file: full CRUD for Customer with soft-delete and search
+  - `backend/src/routes/vehicles.ts` — new file: full CRUD for Vehicle with soft-delete, VIN uniqueness, and search
+  - `backend/src/index.ts` — mounted customersRouter and vehiclesRouter
+  - `backend/tests/customers.test.ts` — new file: 28 tests covering all acceptance criteria
+  - `backend/tests/vehicles.test.ts` — new file: 26 tests covering all acceptance criteria
+  - `backend/vitest.config.ts` — added singleFork pool option to prevent SQLite locking
+- Build result: `npm --prefix backend run build` exits 0 (no TypeScript errors)
+
+## INC-03 — Code Review Fixes (Retry 2, 2026-12-20)
+- Status: both MAJOR blocking issues resolved
+- Issues fixed:
+  1. MAJOR: `GET /api/customers` query param naming — updated `backend/src/routes/customers.ts` to support both `?name=` (backward compat) and `?fullName=` as search params for `fullName` partial match. The handler now reads both `name` and `fullName` from `req.query` and coalesces them (`fullName` takes precedence).
+  2. MAJOR: `POST /api/vehicles` missing customer existence check — added `prisma.customer.findUnique` check before `prisma.vehicle.create`; returns 404 with `{ error: 'Customer not found' }` for both non-existent and soft-deleted customer IDs.
+- Tests added:
+  - `backend/tests/customers.test.ts` — 2 new tests: `GET /api/customers?fullName=SearchAlive` returns match; `GET /api/customers?fullName=SearchDeleted` excludes soft-deleted customer
+  - `backend/tests/vehicles.test.ts` — 2 new tests: `POST /api/vehicles` with non-existent customerId returns 404; `POST /api/vehicles` with soft-deleted customerId returns 404
+- Build result: `npm --prefix backend run build` exits 0 (no TypeScript errors)
+- Test result: 70/70 tests pass (12 auth + 30 customer + 28 vehicle)
+
+## INC-03 — Code Review Fixes (Retry 3, 2026-12-20)
+- Status: CLAUDE.md constraint violation fixed
+- Issue fixed:
+  1. CRITICAL: `afterAll` cleanup blocks in `backend/tests/customers.test.ts` and `backend/tests/vehicles.test.ts` used `testPrisma.vehicle.deleteMany(...)` and `testPrisma.customer.deleteMany(...)`, which are hard-deletes. CLAUDE.md globally prohibits hard-deleting Customer or Vehicle records. Replaced both with `updateMany({ ..., data: { deletedAt: new Date() } })` (soft-delete). The `employee.deleteMany` calls were left as-is since the constraint only covers Customer and Vehicle.
+- Files changed:
+  - `backend/tests/customers.test.ts` — afterAll: replaced `vehicle.deleteMany` and `customer.deleteMany` with `vehicle.updateMany` / `customer.updateMany` (soft-delete)
+  - `backend/tests/vehicles.test.ts` — afterAll: replaced `vehicle.deleteMany` and `customer.deleteMany` with `vehicle.updateMany` / `customer.updateMany` (soft-delete)
+- Verification:
+  - `grep -n "deleteMany" backend/tests/customers.test.ts backend/tests/vehicles.test.ts` — only `employee.deleteMany` remains (permitted)
+  - `npm --prefix backend test` — 70/70 tests pass (12 auth + 30 customer + 28 vehicle)
+  - `npm --prefix backend run build` — exits 0 (no TypeScript errors)
+
+## INC-03a — Customer & Vehicle Test Infrastructure Fix
+- Status: completed
+- Date: 2026-12-20
+- Outcome: Test suite is now deterministic. Added undefined-ID guard in afterAll and cleared VINs on soft-deleted vehicles so the same VINs can be re-inserted on subsequent runs.
+- Tests: 70/70 on first run, 70/70 on second consecutive run
+- Notes:
+  - Root cause: `Vehicle.vin` has a `@@unique` constraint that covers ALL rows (including soft-deleted). After run 1, soft-deleted vehicles still hold their VINs. Run 2 tries to INSERT the same VINs → P2002 unique-violation.
+  - Fix attempted first: delete `test.db` in `beforeAll`. Rejected because test file execution order is non-deterministic (observed orders: customers→vehicles→auth and vehicles→auth→customers in consecutive runs). Whichever file runs second deletes the DB while the app's global Prisma singleton (opened by the first file) holds a stale file handle; the new DB is invisible to the app, causing 401 on all protected endpoints.
+  - Actual fix: in `afterAll` of both files, loop over `validVehicleIds` and issue individual `vehicle.update` calls setting `vin: \`CUST-CLEANED-\${id}\`` / `\`VEH-CLEANED-\${id}\`` alongside `deletedAt`. Since record IDs (UUIDs) are unique, the cleanup VINs are unique. On the next run, the same original VINs can be inserted without constraint violation.
+  - Also added `createdVehicleIds.filter((id): id is string => typeof id === 'string')` and equivalent for `createdCustomerIds` to guard against `undefined` entries pushed when a POST request fails during setup.
+- Files changed:
+  - `backend/tests/customers.test.ts` — afterAll: replaced `updateMany` for vehicles with per-ID `update` that sets `deletedAt` + unique cleanup `vin`; added undefined-ID filter for both ID arrays
+  - `backend/tests/vehicles.test.ts` — afterAll: same changes
+- Build result: `npm --prefix backend run build` exits 0 (no TypeScript errors)

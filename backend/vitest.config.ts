@@ -2,6 +2,14 @@ import { defineConfig } from 'vitest/config';
 
 export default defineConfig({
   test: {
+    // Run test files sequentially to avoid SQLite database locking
+    // (all test files share the same test.db)
+    pool: 'forks',
+    poolOptions: {
+      forks: {
+        singleFork: true,
+      },
+    },
     env: {
       DATABASE_URL: 'file:./prisma/test.db',
       JWT_SECRET: 'test-secret-key-for-testing',

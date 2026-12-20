@@ -2,6 +2,8 @@ import 'dotenv/config';
 import express, { Request, Response, NextFunction } from 'express';
 import cors from 'cors';
 import authRouter from './routes/auth';
+import customersRouter from './routes/customers';
+import vehiclesRouter from './routes/vehicles';
 
 const app = express();
 const PORT = process.env.PORT || 3001;
@@ -14,6 +16,8 @@ app.get('/api/health', (_req, res) => {
 });
 
 app.use('/api/auth', authRouter);
+app.use('/api/customers', customersRouter);
+app.use('/api/vehicles', vehiclesRouter);
 
 // Global error handler (must be AFTER all routes)
 app.use((err: Error, _req: Request, res: Response, _next: NextFunction) => {
