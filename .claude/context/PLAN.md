@@ -260,7 +260,7 @@ frontend/src/
 
 ### INC-04a — Catalog Test Cleanup Fix (soft-delete compliance)
 
-**Status:** pending
+**Status:** completed
 
 **Goal:** Fix `backend/tests/catalog.test.ts` so that all `Customer` and `Vehicle` records created during the test suite are cleaned up via soft-delete (`updateMany` with `{ deletedAt: new Date() }`) rather than hard-delete, bringing the test file into compliance with CLAUDE.md's global constraint. The production route files (`services.ts`, `parts.ts`) are already correct and must NOT be modified.
 

@@ -100,6 +100,23 @@
 - Build result: `npm --prefix backend run build` exits 0 (no TypeScript errors)
 - Test result: 70/70 tests pass (12 auth + 30 customer + 28 vehicle)
 
+## INC-04 — Service & Part Catalog API
+- Status: completed
+- Date: 2026-12-20
+- Outcome: Full CRUD for Service and Part with uniqueness constraints, RBAC, and tests passing.
+- Tests: 54 new catalog tests + 70 prior = 124 total (all passing on first and second consecutive run)
+- Notes:
+  1. `Prisma.PrismaClientKnownRequestError` with code `P2002` caught in POST and PATCH handlers to return 409 on duplicate `code` (Service) or `sku` (Part).
+  2. Service and Part have no `deletedAt` field; DELETE performs a true hard delete, returning `{ message: 'Deleted' }`. This is explicitly permitted by CLAUDE.md (the hard-delete prohibition applies only to Customer and Vehicle).
+  3. `afterAll` in catalog.test.ts uses `deleteMany` on Service and Part plus prefix-based cleanup (`startsWith: 'TEST-SVC-'` / `startsWith: 'TEST-PART-'`) to ensure determinism on repeated runs.
+  4. All GET endpoints accessible to MECHANIC role; POST/PATCH/DELETE restricted to ADMIN and ADVISOR (403 on MECHANIC).
+- Files changed:
+  - `backend/src/routes/services.ts` — new file: full CRUD for Service
+  - `backend/src/routes/parts.ts` — new file: full CRUD for Part
+  - `backend/src/index.ts` — mounted servicesRouter at /api/services and partsRouter at /api/parts
+  - `backend/tests/catalog.test.ts` — new file: 54 tests covering all acceptance criteria
+- Build result: `npm --prefix backend run build` exits 0 (no TypeScript errors)
+
 ## INC-03 — Code Review Fixes (Retry 3, 2026-12-20)
 - Status: CLAUDE.md constraint violation fixed
 - Issue fixed:
@@ -111,6 +128,26 @@
   - `grep -n "deleteMany" backend/tests/customers.test.ts backend/tests/vehicles.test.ts` — only `employee.deleteMany` remains (permitted)
   - `npm --prefix backend test` — 70/70 tests pass (12 auth + 30 customer + 28 vehicle)
   - `npm --prefix backend run build` — exits 0 (no TypeScript errors)
+
+## INC-04a — Catalog Test Cleanup Fix
+- Status: completed
+- Date: 2026-12-20
+- Outcome: Replaced all Customer/Vehicle hard-deletes in catalog.test.ts with soft-deletes. Tests are deterministic.
+- Tests: 128/128 on first run, 128/128 on second run
+
+## INC-04a — Catalog Test Cleanup Fix (Retry 2, 2026-12-20)
+- Status: completed
+- Date: 2026-12-20
+- Issue fixed:
+  - MAJOR: Service codes ('TEST-SVC-*') and Part SKUs ('TEST-PART-*') used fixed strings with cleanup only in afterAll. If a previous run was interrupted before afterAll ran, the next run would hit 409 on fixture creation, causing cascading test failures.
+  - Fix: Added a pre-clean block in the global `beforeAll` AFTER `prisma migrate deploy` and employee upserts but BEFORE any fixture creation. The pre-clean hard-deletes all services with `code startsWith 'TEST-SVC-'` and all parts with `sku startsWith 'TEST-PART-'`.
+  - This is acceptable because Service and Part models have no `deletedAt` field; hard-delete is explicitly permitted for these models. CLAUDE.md's prohibition applies only to Customer and Vehicle.
+- Files changed:
+  - `backend/tests/catalog.test.ts` — added pre-clean block (7 lines) in beforeAll before first login request
+- Test results:
+  - First run: 128/128 tests pass
+  - Second run (determinism): 128/128 tests pass
+- Build result: `npm --prefix backend run build` exits 0 (no TypeScript errors)
 
 ## INC-03a — Customer & Vehicle Test Infrastructure Fix
 - Status: completed
