@@ -22,6 +22,31 @@
 6. **RBAC Middleware:** `requireRole(...roles)` middleware factory placed in `backend/src/middleware/auth.ts`. Mechanic routes include an additional ownership guard.
 7. **Frontend API client:** Typed `fetch` wrappers in `frontend/src/api/` (one file per domain). Components never call `fetch` directly.
 
+### Discovered Deviations (confirmed through INC-03a, 2026-12-20)
+
+These patterns emerged during implementation and **must be followed by all remaining increments**:
+
+1. **Prisma 7 LibSQL Adapter:** Every `PrismaClient` instantiation — both in `backend/src/prisma.ts` and in test files — must use the `PrismaLibSql` adapter from `@prisma/adapter-libsql`. Do NOT pass `datasourceUrl` to the constructor; that option was removed in Prisma 7. The standard pattern is:
+   ```ts
+   import { PrismaLibSql } from '@prisma/adapter-libsql';
+   const adapter = new PrismaLibSql({ url: process.env.DATABASE_URL ?? 'file:./prisma/test.db' });
+   const prisma = new PrismaClient({ adapter });
+   ```
+
+2. **Standard Test File Pattern:** Every backend `*.test.ts` must follow this structure:
+   - Define a local `createTestPrisma()` helper using the LibSQL adapter pattern above.
+   - `beforeAll`: run `execSync('npx prisma migrate deploy', { cwd: path.resolve(__dirname, '..'), env: { ...process.env }, stdio: 'pipe' })` and `upsert` test employees (never `create`, to survive repeated runs).
+   - `afterAll`: guard all collected ID arrays with `.filter((id): id is string => typeof id === 'string')` before any bulk DB calls.
+   - For soft-deleted `Vehicle` rows: rename `vin` to a collision-free value (e.g. `` `CLEANED-${id}` ``) in `afterAll` so the original VIN is available on the next run.
+   - `vitest.config.ts` already sets `DATABASE_URL=file:./prisma/test.db` and `JWT_SECRET=test-secret-key-for-testing`; test files must NOT hard-code these.
+   - `pool: 'forks', singleFork: true` is already set in `vitest.config.ts`; do NOT change it.
+
+3. **`@types/express` v5 Params:** Route handlers must cast params explicitly: `req.params['id'] as string` (not `req.params.id`). The v5 `ParamsDictionary` type is `{ [key: string]: string | string[] }`.
+
+4. **Employee.email field:** The `Employee` model has an `email String @unique` field (added in INC-02 migration). Any test that creates employees must supply `email`.
+
+5. **CUSTOMER Role Gap:** The `EmployeeRole` enum contains only `ADMIN`, `ADVISOR`, `MECHANIC`. The `Customer` entity has no `passwordHash` field. Customer-facing authentication (login, JWT issuance for customers) is not yet designed. Any increment referencing CUSTOMER access control must handle this explicitly — see INC-09 notes.
+
 ### File/Folder Conventions
 ```
 backend/
@@ -218,6 +243,12 @@ frontend/src/
 - `backend/src/index.ts` — mount service and part routers.
 - `backend/tests/catalog.test.ts`.
 
+**Implementation Notes (from Discovered Deviations):**
+- `catalog.test.ts` must use the `createTestPrisma()` helper with `PrismaLibSql` adapter (see Architecture section).
+- `Service` and `Part` have NO `deletedAt` field — they are hard-deleted. `afterAll` cleanup may use `service.deleteMany` and `part.deleteMany` without violating CLAUDE.md (the hard-delete prohibition applies only to `Customer` and `Vehicle`).
+- Use uniquely prefixed test codes/SKUs (e.g. `'TEST-SVC-01'`, `'TEST-PART-01'`) so that if cleanup fails, the next run can still upsert or the conflict is obvious.
+- Route handlers must cast `req.params['id'] as string` explicitly (`@types/express` v5 pattern).
+
 **Completion Criteria:**
 1. Full CRUD for both entities works with correct HTTP status codes.
 2. `code` uniqueness on `Service` and `sku` uniqueness on `Part` return HTTP 409 on conflict.
@@ -239,6 +270,13 @@ frontend/src/
 - `backend/src/services/WorkOrderStateMachine.ts` — transition table, guards, `transition(workOrder, targetStatus, actor, reason?)` function.
 - `backend/src/services/AuditLogService.ts` — `record(tx, workOrderId, actorId, action, fromValue, toValue, reason?)`.
 - `backend/tests/stateMachine.test.ts` — comprehensive unit tests.
+
+**Implementation Notes (from Discovered Deviations):**
+- `AuditLogService.record` accepts a Prisma transaction client (`tx`) as its first argument. When called from within `prisma.$transaction(async (tx) => { ... })`, the `tx` client is already scoped to the LibSQL adapter connection — no extra adapter setup is needed inside the transaction callback.
+- `stateMachine.test.ts` must decide between two approaches:
+  - **Integration approach (recommended):** Use `createTestPrisma()` with `PrismaLibSql` adapter to seed a minimal `WorkOrder` + `Employee`, then call the state machine against a real `prisma.$transaction`. Run `npx prisma migrate deploy` in `beforeAll`.
+  - **Unit/mock approach:** Mock the `tx` object passed to `AuditLogService.record`. Simpler setup but requires a mock matching the Prisma transaction client interface.
+- The transition function signature `transition(workOrder, targetStatus, actor, reason?)` must work with the `WorkOrder` and `Employee` types generated by `@prisma/client` from the current schema. Confirm field names (`status`, `totalAmount`, `paidAmount`, `cancelReason`) against the actual schema before coding.
 
 **Transition Table:**
 ```
@@ -370,11 +408,18 @@ Admin rollbacks: any state -> any earlier state, requires `reason`.
 - Review and update route files to add `requireRole(...)` to any routes lacking it.
 - `backend/tests/rbac.test.ts` — permission matrix tests for all role/endpoint combinations.
 
-**Permission Matrix:**
+**WARNING — CUSTOMER Role Not Implemented:**
+The `EmployeeRole` enum (`ADMIN`, `ADVISOR`, `MECHANIC`) has no `CUSTOMER` variant, and the `Customer` entity has no `passwordHash` field. Customer-facing authentication (issuing a JWT for a customer) is therefore not possible with the current schema. Completion criteria #4 below cannot be satisfied as originally written.
+
+**Resolution for the implementer — choose one of:**
+- **Option A (scope down, recommended for v1):** Skip the CUSTOMER column entirely in INC-09. Adjust completion criteria #4 to: "CUSTOMER auth is deferred to a future increment; this test covers ADMIN, ADVISOR, and MECHANIC only." Mark the CUSTOMER column in the matrix as "— (deferred)".
+- **Option B (extend schema):** Add `CUSTOMER` to `EmployeeRole` enum and `passwordHash String?` to the `Customer` model, run a new migration, add a customer login route, then implement the customer access rules. This adds schema migration work outside the original INC-09 scope and should be tracked as an escalation if pursued.
+
+**Permission Matrix (v1 — ADMIN/ADVISOR/MECHANIC scope):**
 | Resource | ADMIN | ADVISOR | MECHANIC | CUSTOMER |
 |---|---|---|---|---|
-| Customers CRUD | full | full | read | own only |
-| Vehicles CRUD | full | full | read | own only |
+| Customers CRUD | full | full | read | — (deferred) |
+| Vehicles CRUD | full | full | read | — (deferred) |
 | Catalog CRUD | full | full | read | — |
 | WorkOrder create | yes | yes | — | — |
 | WorkOrder transition | yes | yes | limited* | — |
@@ -382,7 +427,7 @@ Admin rollbacks: any state -> any earlier state, requires `reason`.
 | Payment record | yes | yes | — | — |
 | Admin rollback | yes | — | — | — |
 | AuditLog read | yes | yes | own assigned | — |
-| Vehicle history read | yes | yes | yes | own vehicles |
+| Vehicle history read | yes | yes | yes | — (deferred) |
 
 `*` Mechanic may transition: `WORK_ORDER->IN_PROGRESS`, `IN_PROGRESS->ON_HOLD`, `ON_HOLD->IN_PROGRESS`, `IN_PROGRESS->READY`.
 
@@ -390,7 +435,7 @@ Admin rollbacks: any state -> any earlier state, requires `reason`.
 1. Each forbidden role/endpoint combination returns HTTP 401 or 403.
 2. `MECHANIC` can transition assigned orders through their allowed states.
 3. `MECHANIC` cannot perform admin rollback.
-4. `CUSTOMER` can read their own vehicles and history but cannot create/modify records.
+4. ~~`CUSTOMER` can read their own vehicles and history but cannot create/modify records.~~ **DEFERRED** — Customer authentication is not in scope for v1 (EmployeeRole has no CUSTOMER variant; Customer entity has no passwordHash).
 5. `npm --prefix backend test` passes all RBAC tests.
 6. `npm --prefix backend run build` exits 0.
 
@@ -541,3 +586,4 @@ Admin rollbacks: any state -> any earlier state, requires `reason`.
 |---|---|---|---|
 | 2026-12-18 | Mode 1 - Initial Planning | INC-01 through INC-14 | Created initial 14-increment plan covering Prisma schema, auth, CRUD APIs, state machine, payments, audit log, RBAC, and full frontend implementation. |
 | 2026-12-20 | Mode 3 - Escalation | INC-03 | INC-03 failed 3 times due to test infrastructure issues (not route logic). Root causes: (1) fixed VINs collide on second run because soft-deleted rows still hold the unique index; (2) undefined IDs pushed into afterAll cleanup arrays cause PrismaClientValidationError. Resolution: inserted INC-03a (pending) to fix beforeAll DB-reset and afterAll ID-guard in both test files. Updated dependencies of INC-06, INC-09, INC-11, INC-13 to include INC-03a. |
+| 2026-12-20 | Mode 2 - Forward Validation | INC-04 through INC-09 | Validated remaining pending increments after INC-01, INC-02, INC-03, INC-03a. Deviations documented: (1) Prisma 7 LibSQL adapter required in all PrismaClient instantiations including test files — added "Discovered Deviations" subsection to Architecture and "Implementation Notes" to INC-04 and INC-05. (2) CRITICAL gap in INC-09: EmployeeRole enum has no CUSTOMER variant and Customer entity has no passwordHash, making completion criteria #4 (customer auth) unimplementable with current schema — INC-09 updated to defer CUSTOMER auth and scope down permission matrix to ADMIN/ADVISOR/MECHANIC only. (3) @types/express v5 params cast pattern and Service/Part hard-delete allowance noted in INC-04. No increment order changes; no new increments added. |
