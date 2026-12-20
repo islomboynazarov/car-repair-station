@@ -379,7 +379,7 @@ Admin rollbacks: any state -> any earlier state, requires `reason`.
 
 ### INC-06a — WorkOrder Test Infrastructure Fix (determinism)
 
-**Status:** pending
+**Status:** completed
 
 **Goal:** Make the backend test suite fully deterministic across consecutive runs. The production code from INC-06 is correct; only the test infrastructure causes non-determinism.
 

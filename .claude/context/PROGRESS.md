@@ -276,3 +276,52 @@
 - Build result: `npm --prefix backend run build` exits 0 (no TypeScript errors)
 - Test result (with coverage): 164/164 tests pass on first and second consecutive run; WorkOrderStateMachine.ts branch coverage 100%
 - Test result (without coverage): 164/164 tests pass on third consecutive run
+
+## INC-06a — WorkOrder Test Infrastructure Fix (determinism)
+- Status: completed
+- Date: 2026-12-20
+- Outcome: Test suite is now fully deterministic across consecutive runs. 208/208 on first run and 208/208 on second consecutive run.
+- Root causes found and fixed:
+  1. `globalSetup.ts` did not delete `test.db` before running `migrate deploy`. On consecutive runs, leftover data from the previous run persisted (catalog employees' work orders with FKs, etc.), causing FK constraint violations in `afterAll` cleanup. Additionally, globalSetup was running migrations against `dev.db` (not `test.db`) because `DATABASE_URL` env var is NOT injected by Vitest's `env` config into `globalSetup` — only into test workers. Fix: delete `test.db` (and `-journal`, `-wal`, `-shm` variants) before migration, and explicitly pass `DATABASE_URL: 'file:./prisma/test.db'` to the `execSync` environment.
+  2. `catalog.test.ts` `afterAll` attempted to delete catalog employees before cleaning up work orders (created by guard-test `beforeEach`) that referenced those employees as `advisorId`. The `AuditLog.actorId` FK (RESTRICT) also made employees hard to delete if any audit logs pointed to them. Fix: added defensive cleanup block before `employee.deleteMany` that finds all work orders with `advisorId` or `mechanicId` in catalog employee IDs, deletes their line items and audit logs first, then deletes the work orders, then also deletes any line items with `performerId` in catalog employee IDs.
+- Files changed:
+  - `backend/tests/globalSetup.ts` — delete test.db files before migration; explicitly set `DATABASE_URL=file:./prisma/test.db` in execSync env
+  - `backend/tests/catalog.test.ts` — added defensive cleanup block in `afterAll` before `employee.deleteMany`: looks up catalog employee IDs, removes dangling work orders (line items + audit logs first), removes line items with `performerId` referencing catalog employees
+- Build result: `npm --prefix backend run build` exits 0 (no TypeScript errors)
+- Test result (run 1): 208/208 tests pass
+- Test result (run 2, determinism): 208/208 tests pass
+
+## INC-06a — Retry 2: Absolute path fix for SQLITE_READONLY race condition (2026-12-20)
+- Status: completed
+- Date: 2026-12-20
+- Root cause: `'file:./prisma/test.db'` is a RELATIVE path. When passed to `execSync('npx prisma migrate deploy', { cwd: backendDir })`, the spawned process resolves it relative to its own cwd (backend/). But when the `@libsql/client` / Prisma adapter in test workers resolves the same relative DATABASE_URL, the cwd of the vitest worker process can differ from backend/. This creates a first-run race: on the very first run, the DB may not exist at the path the worker resolves, producing SQLITE_READONLY errors on an empty 0-byte file. Second run passes because the file already exists from the previous run.
+- Fix:
+  1. `backend/tests/globalSetup.ts` — changed `DATABASE_URL` passed to `execSync` from the relative `'file:./prisma/test.db'` to the absolute `\`file:${testDbPath}\`` (where `testDbPath = path.resolve(__dirname, '../prisma/test.db')`). Also added a post-migration size check that throws if the DB file is 0 bytes.
+  2. `backend/vitest.config.ts` — imported `path`; computed `testDbPath = path.resolve(process.cwd(), 'prisma/test.db')` (absolute); changed `DATABASE_URL` env from `'file:./prisma/test.db'` to `\`file:${testDbPath}\``.
+- Files changed:
+  - `backend/tests/globalSetup.ts` — absolute DATABASE_URL in execSync env; added 0-byte size assertion after migration
+  - `backend/vitest.config.ts` — imported `path`; absolute DATABASE_URL using `process.cwd()`
+- Build result: `npm --prefix backend run build` exits 0 (no TypeScript errors)
+- Test result (run 1): 208/208 tests pass
+- Test result (run 2): 208/208 tests pass
+- Test result (run 3, determinism confirmed): 208/208 tests pass
+
+## INC-06a — Retry 3: PID-based unique DB per test invocation (2026-12-20)
+- Status: completed
+- Date: 2026-12-20
+- Root cause: Parallel test invocations (two simultaneous `npm test` processes) both resolve the same `test.db` absolute path. One process deletes and recreates the file while the other is mid-run, causing SQLITE_READONLY_DBMOVED and "no such table" errors.
+- Fix: Include `process.pid` in the DB filename so each `npm test` invocation creates its own isolated database file. Both `vitest.config.ts` (which computes the env var) and `globalSetup.ts` (which creates the DB) run in the same main vitest process, so `process.pid` is identical in both — they always reference the same file for a given invocation.
+  1. `backend/vitest.config.ts` — changed `testDbPath` from `prisma/test.db` to `prisma/test-${process.pid}.db`.
+  2. `backend/tests/globalSetup.ts` — rewrote to use `prisma/test-${process.pid}.db`; added cleanup of test DB files older than 1 hour (to prevent accumulation); kept the per-run delete before migration and the 0-byte size assertion after.
+- Files changed:
+  - `backend/vitest.config.ts` — changed testDbPath to include process.pid
+  - `backend/tests/globalSetup.ts` — full rewrite: PID-based DB path, hourly cleanup of stale test-*.db files, delete current run's DB before migration, size assertion
+- Build result: `npm --prefix backend run build` exits 0 (no TypeScript errors)
+- Sequential test results:
+  - Run 1: 208/208 tests pass
+  - Run 2: 208/208 tests pass
+  - Run 3: 208/208 tests pass
+- Parallel test results (two simultaneous `npm test` invocations):
+  - Process A: 208/208 tests pass
+  - Process B: 208/208 tests pass
+  - Both ran concurrently without any conflicts

@@ -127,6 +127,38 @@ afterAll(async () => {
     });
   }
 
+  // Defensive cleanup: remove any remaining work orders (and their dependencies) that
+  // reference catalog employees as advisorId or mechanicId, plus any line items with
+  // performerId pointing to those employees. This guards against FK constraint violations
+  // when deleting employees — triggered if a beforeEach/afterEach failed mid-cleanup in
+  // the current run, or if the DB was not reset between runs.
+  const catalogEmpRecords = await testPrisma.employee.findMany({
+    where: { email: { in: testEmployees.map((e) => e.email) } },
+    select: { id: true },
+  });
+  const catalogEmpIds = catalogEmpRecords.map((e) => e.id);
+  if (catalogEmpIds.length > 0) {
+    const woRefs = await testPrisma.workOrder.findMany({
+      where: {
+        OR: [
+          { advisorId: { in: catalogEmpIds } },
+          { mechanicId: { in: catalogEmpIds } },
+        ],
+      },
+      select: { id: true },
+    });
+    const woRefIds = woRefs.map((w) => w.id);
+    if (woRefIds.length > 0) {
+      await testPrisma.lineItem.deleteMany({ where: { workOrderId: { in: woRefIds } } });
+      await testPrisma.auditLog.deleteMany({ where: { workOrderId: { in: woRefIds } } });
+      await testPrisma.workOrder.deleteMany({ where: { id: { in: woRefIds } } });
+    }
+    // Also clean up any line items with performerId referencing catalog employees
+    await testPrisma.lineItem.deleteMany({
+      where: { performerId: { in: catalogEmpIds } },
+    });
+  }
+
   for (const emp of testEmployees) {
     await testPrisma.employee.deleteMany({ where: { email: emp.email } });
   }
