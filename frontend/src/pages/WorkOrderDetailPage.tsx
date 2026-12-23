@@ -1,6 +1,6 @@
 import { useState, useEffect } from 'react';
 import { useParams, Link } from 'react-router-dom';
-import { api } from '../api/client';
+import { api, ApiError } from '../api/client';
 import type { WorkOrder } from '../api/types';
 import LineItemsEditor from '../components/LineItemsEditor';
 import StatusTransitionPanel from '../components/StatusTransitionPanel';
@@ -20,27 +20,51 @@ export default function WorkOrderDetailPage() {
   const [workOrder, setWorkOrder] = useState<WorkOrder | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [notFound, setNotFound] = useState(false);
+  const [auditRefreshKey, setAuditRefreshKey] = useState(0);
 
   useEffect(() => {
     if (!id) return;
     setLoading(true);
+    setNotFound(false);
     api.workOrders
       .get(id)
       .then((data) => {
         setWorkOrder(data);
         setLoading(false);
       })
-      .catch((err: Error) => {
-        setError(err.message);
+      .catch((err: unknown) => {
+        const status = err instanceof ApiError ? err.status : 0;
+        if (status === 404) {
+          setNotFound(true);
+        } else {
+          setError(err instanceof Error ? err.message : 'Failed to load work order.');
+        }
         setLoading(false);
       });
   }, [id]);
 
   function handleUpdate(updated: WorkOrder) {
-    setWorkOrder(updated);
+    // Preserve vehicle/advisor/mechanic from the original load since
+    // mutation endpoints don't re-include those relations.
+    setWorkOrder((prev) => ({
+      ...updated,
+      vehicle: updated.vehicle ?? prev?.vehicle,
+      advisor: updated.advisor ?? prev?.advisor,
+      mechanic: updated.mechanic ?? prev?.mechanic,
+    }));
+    setAuditRefreshKey((k) => k + 1);
   }
 
   if (loading) return <div style={{ padding: '24px', color: '#94a3b8' }}>Loading work order...</div>;
+  if (notFound) return (
+    <div style={{ padding: '24px' }}>
+      <Link to="/work-orders" style={{ color: '#64748b', textDecoration: 'none', fontSize: '14px' }}>
+        ← Work Orders
+      </Link>
+      <p style={{ color: '#ef4444', marginTop: '16px' }}>Work order not found.</p>
+    </div>
+  );
   if (error) return <div style={{ padding: '24px', color: '#ef4444' }}>Error: {error}</div>;
   if (!workOrder) return <div style={{ padding: '24px', color: '#94a3b8' }}>Work order not found.</div>;
 
@@ -59,16 +83,18 @@ export default function WorkOrderDetailPage() {
           <div>
             <span style={{ color: '#64748b' }}>Vehicle: </span>
             <Link to={`/vehicles/${workOrder.vehicleId}`} style={{ color: '#3b82f6', textDecoration: 'none' }}>
-              {workOrder.vehicleId.slice(0, 8)}
+              {workOrder.vehicle
+                ? `${workOrder.vehicle.year} ${workOrder.vehicle.make} ${workOrder.vehicle.model}`
+                : workOrder.vehicleId.slice(0, 8)}
             </Link>
           </div>
           <div>
             <span style={{ color: '#64748b' }}>Advisor: </span>
-            <span>{workOrder.advisorId.slice(0, 8)}</span>
+            <span>{workOrder.advisor?.fullName ?? workOrder.advisorId.slice(0, 8)}</span>
           </div>
           <div>
             <span style={{ color: '#64748b' }}>Mechanic: </span>
-            <span>{workOrder.mechanicId ? workOrder.mechanicId.slice(0, 8) : '—'}</span>
+            <span>{workOrder.mechanic?.fullName ?? (workOrder.mechanicId ? workOrder.mechanicId.slice(0, 8) : '—')}</span>
           </div>
           <div>
             <span style={{ color: '#64748b' }}>Intake Date: </span>
@@ -106,7 +132,7 @@ export default function WorkOrderDetailPage() {
       </div>
 
       <div style={sectionStyle}>
-        <AuditLogViewer workOrderId={workOrder.id} />
+        <AuditLogViewer workOrderId={workOrder.id} refreshKey={auditRefreshKey} />
       </div>
     </div>
   );

@@ -1,4 +1,4 @@
-import { NavLink, Outlet } from 'react-router-dom';
+import { NavLink, Outlet, useNavigate } from 'react-router-dom';
 import GlobalSearch from './GlobalSearch';
 
 const sidebarStyle: React.CSSProperties = {
@@ -55,6 +55,13 @@ const contentStyle: React.CSSProperties = {
 };
 
 export default function Layout() {
+  const navigate = useNavigate();
+
+  function handleLogout() {
+    localStorage.removeItem('auth_token');
+    navigate('/login');
+  }
+
   return (
     <div style={layoutStyle}>
       <nav style={sidebarStyle}>
@@ -84,6 +91,21 @@ export default function Layout() {
         <header style={topBarStyle}>
           <span style={{ fontWeight: 700, fontSize: '16px' }}>Car Repair Station</span>
           <GlobalSearch />
+          <button
+            onClick={handleLogout}
+            style={{
+              marginLeft: 'auto',
+              padding: '6px 14px',
+              borderRadius: '6px',
+              border: '1px solid #475569',
+              cursor: 'pointer',
+              fontSize: '13px',
+              background: 'transparent',
+              color: '#94a3b8',
+            }}
+          >
+            Logout
+          </button>
         </header>
         <main style={contentStyle}>
           <Outlet />

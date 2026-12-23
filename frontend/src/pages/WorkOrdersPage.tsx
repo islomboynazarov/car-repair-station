@@ -67,10 +67,11 @@ export default function WorkOrdersPage() {
   const filtered = searchFilter
     ? workOrders.filter((wo) => {
         const q = searchFilter.toLowerCase();
-        return (
-          wo.vehicleId.toLowerCase().includes(q) ||
-          (wo.mechanicId ?? '').toLowerCase().includes(q)
-        );
+        const vehicleLabel = wo.vehicle
+          ? `${wo.vehicle.year} ${wo.vehicle.make} ${wo.vehicle.model}`.toLowerCase()
+          : wo.vehicleId.toLowerCase();
+        const mechanicLabel = wo.mechanic?.fullName?.toLowerCase() ?? wo.mechanicId?.toLowerCase() ?? '';
+        return vehicleLabel.includes(q) || mechanicLabel.includes(q);
       })
     : workOrders;
 
@@ -145,7 +146,11 @@ export default function WorkOrdersPage() {
               filtered.map((wo) => (
                 <tr key={wo.id} style={{ borderTop: '1px solid #f1f5f9' }}>
                   <td style={tdStyle}>{wo.id.slice(0, 8)}</td>
-                  <td style={tdStyle}>{wo.vehicleId.slice(0, 8)}</td>
+                  <td style={tdStyle}>
+                    {wo.vehicle
+                      ? `${wo.vehicle.year} ${wo.vehicle.make} ${wo.vehicle.model}`
+                      : wo.vehicleId.slice(0, 8)}
+                  </td>
                   <td style={tdStyle}>
                     <span style={statusBadgeStyle(wo.status)}>{wo.status}</span>
                   </td>

@@ -1,4 +1,5 @@
 import { PrismaClient, Vehicle } from '@prisma/client';
+import { httpError } from '../utils/httpError';
 
 export interface CreateVehicleData {
   customerId: string;
@@ -39,9 +40,7 @@ export const VehicleService = {
       where: { id: data.customerId, deletedAt: null },
     });
     if (!customer) {
-      const err = new Error('Customer not found');
-      (err as Error & { statusCode: number }).statusCode = 404;
-      throw err;
+      throw httpError('Customer not found', 404);
     }
 
     // Check for duplicate VIN
@@ -49,9 +48,7 @@ export const VehicleService = {
       where: { vin: data.vin },
     });
     if (existingVin) {
-      const err = new Error('A vehicle with this VIN already exists');
-      (err as Error & { statusCode: number }).statusCode = 409;
-      throw err;
+      throw httpError('A vehicle with this VIN already exists', 409);
     }
 
     return prisma.vehicle.create({
@@ -88,9 +85,7 @@ export const VehicleService = {
       where: { id, deletedAt: null },
     });
     if (!vehicle) {
-      const err = new Error('Vehicle not found');
-      (err as Error & { statusCode: number }).statusCode = 404;
-      throw err;
+      throw httpError('Vehicle not found', 404);
     }
     return vehicle;
   },
@@ -104,9 +99,7 @@ export const VehicleService = {
       where: { id, deletedAt: null },
     });
     if (!vehicle) {
-      const err = new Error('Vehicle not found');
-      (err as Error & { statusCode: number }).statusCode = 404;
-      throw err;
+      throw httpError('Vehicle not found', 404);
     }
 
     // If VIN is being updated, check for conflicts
@@ -115,9 +108,7 @@ export const VehicleService = {
         where: { vin: data.vin },
       });
       if (conflicting) {
-        const err = new Error('A vehicle with this VIN already exists');
-        (err as Error & { statusCode: number }).statusCode = 409;
-        throw err;
+        throw httpError('A vehicle with this VIN already exists', 409);
       }
     }
 
@@ -145,9 +136,7 @@ export const VehicleService = {
       where: { id, deletedAt: null },
     });
     if (!vehicle) {
-      const err = new Error('Vehicle not found');
-      (err as Error & { statusCode: number }).statusCode = 404;
-      throw err;
+      throw httpError('Vehicle not found', 404);
     }
 
     return prisma.vehicle.update({

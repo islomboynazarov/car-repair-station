@@ -17,7 +17,7 @@
 // Set JWT_SECRET before any module code runs.
 process.env.JWT_SECRET = 'test-jwt-secret-inc06-customers';
 
-import { beforeAll, afterAll, beforeEach, describe, it, expect } from 'vitest';
+import { beforeAll, afterAll, afterEach, beforeEach, describe, it, expect } from 'vitest';
 import request from 'supertest';
 import { setupTestDb, teardownTestDb, testPrisma } from '../test-helpers/db';
 import app from '../test-helpers/app';
@@ -462,5 +462,86 @@ describe('GET /api/customers/search', () => {
 
     expect(res.status).toBe(400);
     expect(res.body).toHaveProperty('error');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Soft-delete — historical WorkOrder records preserved
+// ---------------------------------------------------------------------------
+
+describe('soft-delete — historical WorkOrder records preserved', () => {
+  // Work orders reference vehicles which are deleted by the outer beforeEach.
+  // Clean up work orders after each test so the FK constraint is not violated.
+  afterEach(async () => {
+    await testPrisma.workOrder.deleteMany();
+  });
+  it('TC-CUST-26: soft-deleting a customer does NOT remove their WorkOrder records', async () => {
+    // Create a fresh customer and vehicle
+    const customer = await testPrisma.customer.create({
+      data: { fullName: 'Historical Customer', phone: '+1-555-700-0001' },
+    });
+    const employee = await testPrisma.employee.findFirst();
+    const vehicle = await testPrisma.vehicle.create({
+      data: {
+        customerId:   customer.id,
+        make:         'Toyota',
+        model:        'Yaris',
+        year:         2021,
+        vin:          'VIN-HIST-CUST-001',
+        licensePlate: 'HC001',
+        mileage:      5000,
+        color:        'White',
+      },
+    });
+
+    // Create a work order for the vehicle
+    const wo = await testPrisma.workOrder.create({
+      data: {
+        vehicleId:   vehicle.id,
+        advisorId:   employee!.id,
+        intakeDate:  new Date('2026-01-01T09:00:00Z'),
+        complaint:   'Historical record',
+        status:      'Closed',
+        totalAmount: 100,
+        paidAmount:  100,
+      },
+    });
+
+    // Soft-delete the customer
+    const deleteRes = await request(app)
+      .delete(`/api/customers/${customer.id}`)
+      .set('Authorization', `Bearer ${adminToken}`);
+    expect(deleteRes.status).toBe(200);
+
+    // WorkOrder must still exist in the DB (not hard-deleted)
+    const woInDb = await testPrisma.workOrder.findUnique({ where: { id: wo.id } });
+    expect(woInDb).not.toBeNull();
+    expect(woInDb!.id).toBe(wo.id);
+
+    // WorkOrder is still accessible via GET /api/work-orders/:id
+    const getRes = await request(app)
+      .get(`/api/work-orders/${wo.id}`)
+      .set('Authorization', `Bearer ${adminToken}`);
+    expect(getRes.status).toBe(200);
+    expect(getRes.body.id).toBe(wo.id);
+  });
+
+  it('TC-CUST-27: phone number of a soft-deleted customer can be searched but customer is excluded from results', async () => {
+    // Create a customer and soft-delete them
+    const customer = await testPrisma.customer.create({
+      data: { fullName: 'Deleted Phone Customer', phone: '+1-555-700-0002' },
+    });
+    await testPrisma.customer.update({
+      where: { id: customer.id },
+      data:  { deletedAt: new Date() },
+    });
+
+    // Search by their phone — should return 0 results (excluded)
+    const res = await request(app)
+      .get('/api/customers/search?q=555-700-0002')
+      .set('Authorization', `Bearer ${adminToken}`);
+
+    expect(res.status).toBe(200);
+    expect(res.body).toHaveLength(0);
   });
 });

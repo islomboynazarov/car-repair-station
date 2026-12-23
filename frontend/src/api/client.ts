@@ -1,6 +1,6 @@
 import type { AuditLog, Customer, LineItem, Part, Payment, Service, Vehicle, WorkOrder } from './types';
 
-const BASE_URL = import.meta.env.VITE_API_URL ?? 'http://localhost:3000';
+const BASE_URL = import.meta.env.VITE_API_URL ?? 'http://localhost:3001';
 
 function buildQuery(filters?: Record<string, string | undefined>): string {
   if (!filters) return '';
@@ -44,14 +44,25 @@ async function request<T>(path: string, options?: RequestInit): Promise<T> {
   });
 
   if (!response.ok) {
-    const body = await response.json().catch(() => ({ message: response.statusText })) as { message?: string };
-    throw new ApiError(response.status, body.message ?? response.statusText);
+    const body = await response.json().catch(() => ({})) as { error?: string; message?: string };
+    const message = body?.error ?? body?.message ?? response.statusText;
+    if (response.status === 401) {
+      window.location.href = '/login';
+    }
+    throw new ApiError(response.status, message);
   }
 
   return response.json() as Promise<T>;
 }
 
 export const api = {
+  auth: {
+    login: (fullName: string, password: string) =>
+      request<{ token: string }>('/api/auth/login', {
+        method: 'POST',
+        body: JSON.stringify({ fullName, password }),
+      }),
+  },
   search: (q: string) =>
     request<{ customers: Customer[]; vehicles: Vehicle[] }>(
       `/api/search?q=${encodeURIComponent(q)}`

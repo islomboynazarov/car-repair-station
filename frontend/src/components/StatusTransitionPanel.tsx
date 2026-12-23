@@ -62,6 +62,9 @@ export default function StatusTransitionPanel({ workOrder, onUpdate }: StatusTra
     return (
       <div>
         <h3 style={{ fontSize: '16px', fontWeight: 600, marginBottom: '12px' }}>Status Transitions</h3>
+        <p style={{ fontSize: '14px', color: '#64748b', marginBottom: '8px' }}>
+          Current status: <strong>{workOrder.status}</strong>
+        </p>
         <p style={{ color: '#94a3b8' }}>No further transitions available (terminal state).</p>
       </div>
     );

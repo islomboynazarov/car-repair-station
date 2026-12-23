@@ -4,9 +4,10 @@ import type { AuditLog } from '../api/types';
 
 interface AuditLogViewerProps {
   workOrderId: string;
+  refreshKey?: number;
 }
 
-export default function AuditLogViewer({ workOrderId }: AuditLogViewerProps) {
+export default function AuditLogViewer({ workOrderId, refreshKey }: AuditLogViewerProps) {
   const [entries, setEntries] = useState<AuditLog[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -26,7 +27,8 @@ export default function AuditLogViewer({ workOrderId }: AuditLogViewerProps) {
         setError(err.message);
         setLoading(false);
       });
-  }, [workOrderId]);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [workOrderId, refreshKey]);
 
   if (loading) return <p style={{ color: '#94a3b8' }}>Loading audit log...</p>;
   if (error) return <p style={{ color: '#ef4444' }}>Error: {error}</p>;

@@ -17,6 +17,7 @@ import {
   WorkOrderStatus as SMWorkOrderStatus,
   EmployeeRole as SMEmployeeRole,
 } from '../types/workOrder';
+import { httpError } from '../utils/httpError';
 
 // ---------------------------------------------------------------------------
 // Interfaces
@@ -58,16 +59,6 @@ export interface AddLineItemData {
 export interface UpdateLineItemData {
   quantity?: number;
   unitPrice?: number;
-}
-
-// ---------------------------------------------------------------------------
-// Helper: throw typed HTTP errors
-// ---------------------------------------------------------------------------
-
-function httpError(message: string, statusCode: number): Error {
-  const err = new Error(message) as Error & { statusCode: number };
-  err.statusCode = statusCode;
-  return err;
 }
 
 // ---------------------------------------------------------------------------
@@ -119,7 +110,11 @@ export async function listWorkOrders(
           }
         : {}),
     },
-    include: { lineItems: true, payments: true },
+    include: {
+      lineItems: true,
+      payments: true,
+      vehicle: { select: { make: true, model: true, year: true } },
+    },
     orderBy: { intakeDate: 'desc' },
   });
 }
@@ -131,12 +126,35 @@ export async function listWorkOrders(
 export async function getWorkOrderById(prisma: PrismaClient, id: string) {
   const workOrder = await prisma.workOrder.findUnique({
     where: { id },
-    include: { lineItems: true, payments: true },
+    include: {
+      lineItems: true,
+      payments: true,
+      vehicle: { select: { make: true, model: true, year: true } },
+    },
   });
   if (!workOrder) {
     throw httpError(`Work order '${id}' not found`, 404);
   }
-  return workOrder;
+
+  // Fetch advisor and mechanic names from Employee table (they are plain string FK, not Prisma relations)
+  const [advisor, mechanic] = await Promise.all([
+    prisma.employee.findUnique({
+      where: { id: workOrder.advisorId },
+      select: { fullName: true },
+    }),
+    workOrder.mechanicId
+      ? prisma.employee.findUnique({
+          where: { id: workOrder.mechanicId },
+          select: { fullName: true },
+        })
+      : Promise.resolve(null),
+  ]);
+
+  return {
+    ...workOrder,
+    advisor: advisor ?? undefined,
+    mechanic: mechanic ?? undefined,
+  };
 }
 
 /**
@@ -175,6 +193,8 @@ export async function updateWorkOrder(
  *
  * Returns the updated WorkOrder with its lineItems.
  */
+const TERMINAL_STATES = ['Closed', 'Cancelled', 'Paid'] as const;
+
 export async function addLineItem(
   prisma: PrismaClient,
   workOrderId: string,
@@ -185,6 +205,10 @@ export async function addLineItem(
   const existing = await prisma.workOrder.findUnique({ where: { id: workOrderId } });
   if (!existing) {
     throw httpError(`Work order '${workOrderId}' not found`, 404);
+  }
+
+  if ((TERMINAL_STATES as readonly string[]).includes(existing.status)) {
+    throw httpError(`Cannot modify line items on a ${existing.status} work order`, 409);
   }
 
   const oldTotal = existing.totalAmount;
@@ -248,6 +272,10 @@ export async function updateLineItem(
     throw httpError(`Work order '${workOrderId}' not found`, 404);
   }
 
+  if ((TERMINAL_STATES as readonly string[]).includes(workOrder.status)) {
+    throw httpError(`Cannot modify line items on a ${workOrder.status} work order`, 409);
+  }
+
   // Verify line item exists and belongs to this work order
   const lineItem = await prisma.lineItem.findUnique({ where: { id: lineItemId } });
   if (!lineItem || lineItem.workOrderId !== workOrderId) {
@@ -300,36 +328,6 @@ export async function updateLineItem(
 // ---------------------------------------------------------------------------
 
 /**
- * Main chain order used for rollback detection (must stay in sync with
- * WorkOrderStateMachine's MAIN_CHAIN).
- */
-const STATUS_MAIN_CHAIN: WorkOrderStatus[] = [
-  'Appointment', 'WorkOrder', 'InProgress', 'Ready', 'Paid', 'Closed',
-];
-
-/**
- * Returns true when `target` status is earlier in the main chain than
- * `current`, indicating an admin rollback should be attempted instead of a
- * forward transition.
- *
- * OnHold is treated as equivalent to InProgress (index 2) for rollback
- * detection, matching WorkOrderStateMachine's fromChainIndex() logic.
- * Cancelled and OnHold are never valid rollback targets (not in MAIN_CHAIN).
- */
-function isRollback(current: WorkOrderStatus, target: WorkOrderStatus): boolean {
-  const currentIdx =
-    current === 'OnHold' ? 2 : STATUS_MAIN_CHAIN.indexOf(current);
-  const targetIdx = STATUS_MAIN_CHAIN.indexOf(target);
-
-  // Target must be on the main chain
-  if (targetIdx === -1) return false;
-  // Current must be on the main chain or be OnHold
-  if (currentIdx === -1) return false;
-
-  return targetIdx < currentIdx;
-}
-
-/**
  * Maps a WorkOrderStateMachine rejection reason string to an HTTP status code.
  *
  * Rules (applied in order):
@@ -379,7 +377,7 @@ export async function transitionStatus(
     );
   }
 
-  const rollback = isRollback(workOrder.status, targetStatus);
+  const rollback = WorkOrderStateMachine.isRollbackTransition(workOrder.status, targetStatus);
   const auditAction = rollback ? ('ROLLBACK' as const) : ('STATUS_CHANGE' as const);
 
   let result: WorkOrderStateMachine.TransitionResult;
@@ -448,6 +446,10 @@ export async function removeLineItem(
   const workOrder = await prisma.workOrder.findUnique({ where: { id: workOrderId } });
   if (!workOrder) {
     throw httpError(`Work order '${workOrderId}' not found`, 404);
+  }
+
+  if ((TERMINAL_STATES as readonly string[]).includes(workOrder.status)) {
+    throw httpError(`Cannot modify line items on a ${workOrder.status} work order`, 409);
   }
 
   // Verify line item exists and belongs to this work order

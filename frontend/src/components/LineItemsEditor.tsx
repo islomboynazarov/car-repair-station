@@ -118,7 +118,13 @@ export default function LineItemsEditor({ workOrder, onUpdate }: LineItemsEditor
             lineItems.map((li) => (
               <tr key={li.id} style={{ borderTop: '1px solid #f1f5f9' }}>
                 <td style={tdStyle}>{li.type}</td>
-                <td style={tdStyle}>{li.serviceId ?? li.partId ?? '—'}</td>
+                <td style={tdStyle}>
+                  {li.serviceId
+                    ? (services.find(s => s.id === li.serviceId)?.name ?? li.serviceId)
+                    : li.partId
+                      ? (parts.find(p => p.id === li.partId)?.name ?? li.partId)
+                      : '—'}
+                </td>
                 <td style={tdStyle}>{li.quantity}</td>
                 <td style={tdStyle}>${li.unitPrice.toFixed(2)}</td>
                 <td style={tdStyle}>${(li.quantity * li.unitPrice).toFixed(2)}</td>

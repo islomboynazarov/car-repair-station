@@ -418,3 +418,167 @@ describe('PATCH /api/work-orders/:id/status — 404 and 401', () => {
     expect(res.status).toBe(401);
   });
 });
+
+// ---------------------------------------------------------------------------
+// cancelReason persisted when WorkOrder is cancelled
+// ---------------------------------------------------------------------------
+
+describe('PATCH /api/work-orders/:id/status — cancelReason stored', () => {
+  it('TC-WS-17: cancelReason is persisted in the work order record when cancelled', async () => {
+    const woId = await seedWorkOrder({ status: 'Appointment' });
+
+    const res = await request(app)
+      .patch(`/api/work-orders/${woId}/status`)
+      .set('Authorization', `Bearer ${advisorToken}`)
+      .send({ status: 'Cancelled', cancelReason: 'Customer changed their mind' });
+
+    expect(res.status).toBe(200);
+    expect(res.body.status).toBe('Cancelled');
+    expect(res.body.cancelReason).toBe('Customer changed their mind');
+
+    // Verify persisted in DB
+    const inDb = await testPrisma.workOrder.findUnique({ where: { id: woId } });
+    expect(inDb!.cancelReason).toBe('Customer changed their mind');
+  });
+
+  it('TC-WS-18: STATUS_CHANGE AuditLog is written when transitioning to Cancelled', async () => {
+    const woId = await seedWorkOrder({ status: 'WorkOrder' });
+    await testPrisma.auditLog.deleteMany({ where: { workOrderId: woId } });
+
+    await request(app)
+      .patch(`/api/work-orders/${woId}/status`)
+      .set('Authorization', `Bearer ${advisorToken}`)
+      .send({ status: 'Cancelled', cancelReason: 'No parts available' });
+
+    const logs = await testPrisma.auditLog.findMany({
+      where: { workOrderId: woId, action: 'STATUS_CHANGE' },
+    });
+    expect(logs).toHaveLength(1);
+    expect(logs[0].fromValue).toBe('WorkOrder');
+    expect(logs[0].toValue).toBe('Cancelled');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// STATUS_CHANGE AuditLog when transitioning to Closed
+// ---------------------------------------------------------------------------
+
+describe('PATCH /api/work-orders/:id/status — Closed AuditLog', () => {
+  it('TC-WS-19: STATUS_CHANGE AuditLog is written when transitioning to Closed', async () => {
+    const woId = await seedWorkOrder({ status: 'Paid', totalAmount: 0, paidAmount: 0 });
+    await testPrisma.auditLog.deleteMany({ where: { workOrderId: woId } });
+
+    const res = await request(app)
+      .patch(`/api/work-orders/${woId}/status`)
+      .set('Authorization', `Bearer ${advisorToken}`)
+      .send({ status: 'Closed' });
+
+    expect(res.status).toBe(200);
+    expect(res.body.status).toBe('Closed');
+
+    const logs = await testPrisma.auditLog.findMany({
+      where: { workOrderId: woId, action: 'STATUS_CHANGE' },
+    });
+    expect(logs).toHaveLength(1);
+    expect(logs[0].fromValue).toBe('Paid');
+    expect(logs[0].toValue).toBe('Closed');
+    expect(logs[0].actorId).toBe(advisorId);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// InProgress → OnHold → InProgress cycle in integration
+// ---------------------------------------------------------------------------
+
+describe('PATCH /api/work-orders/:id/status — OnHold cycle', () => {
+  it('TC-WS-20: InProgress → OnHold → InProgress cycle succeeds and writes two AuditLog entries', async () => {
+    const woId = await seedWorkOrder({ status: 'InProgress' });
+    await testPrisma.auditLog.deleteMany({ where: { workOrderId: woId } });
+
+    // First: InProgress → OnHold
+    const holdRes = await request(app)
+      .patch(`/api/work-orders/${woId}/status`)
+      .set('Authorization', `Bearer ${advisorToken}`)
+      .send({ status: 'OnHold' });
+
+    expect(holdRes.status).toBe(200);
+    expect(holdRes.body.status).toBe('OnHold');
+
+    // Second: OnHold → InProgress (resume)
+    const resumeRes = await request(app)
+      .patch(`/api/work-orders/${woId}/status`)
+      .set('Authorization', `Bearer ${advisorToken}`)
+      .send({ status: 'InProgress' });
+
+    expect(resumeRes.status).toBe(200);
+    expect(resumeRes.body.status).toBe('InProgress');
+
+    // Two STATUS_CHANGE entries written
+    const logs = await testPrisma.auditLog.findMany({
+      where: { workOrderId: woId, action: 'STATUS_CHANGE' },
+    });
+    expect(logs).toHaveLength(2);
+  });
+
+  it('TC-WS-21: OnHold → Cancelled is blocked at the API level (409)', async () => {
+    const woId = await seedWorkOrder({ status: 'OnHold' });
+
+    const res = await request(app)
+      .patch(`/api/work-orders/${woId}/status`)
+      .set('Authorization', `Bearer ${advisorToken}`)
+      .send({ status: 'Cancelled', cancelReason: 'OnHold cancel attempt' });
+
+    expect(res.status).toBe(409);
+    expect(res.body).toHaveProperty('error');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Full lifecycle happy path
+// ---------------------------------------------------------------------------
+
+describe('PATCH /api/work-orders/:id/status — full lifecycle Appointment → Closed', () => {
+  it('TC-WS-22: full lifecycle Appointment → WorkOrder → InProgress → Ready → Paid → Closed succeeds', async () => {
+    const woId = await seedWorkOrder({ status: 'Appointment' });
+
+    // Appointment → WorkOrder
+    let res = await request(app)
+      .patch(`/api/work-orders/${woId}/status`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ status: 'WorkOrder' });
+    expect(res.status).toBe(200);
+    expect(res.body.status).toBe('WorkOrder');
+
+    // WorkOrder → InProgress
+    res = await request(app)
+      .patch(`/api/work-orders/${woId}/status`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ status: 'InProgress' });
+    expect(res.status).toBe(200);
+    expect(res.body.status).toBe('InProgress');
+
+    // InProgress → Ready
+    res = await request(app)
+      .patch(`/api/work-orders/${woId}/status`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ status: 'Ready' });
+    expect(res.status).toBe(200);
+    expect(res.body.status).toBe('Ready');
+
+    // Ready → Paid (totalAmount == 0, paidAmount == 0 → allowed)
+    res = await request(app)
+      .patch(`/api/work-orders/${woId}/status`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ status: 'Paid' });
+    expect(res.status).toBe(200);
+    expect(res.body.status).toBe('Paid');
+
+    // Paid → Closed
+    res = await request(app)
+      .patch(`/api/work-orders/${woId}/status`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ status: 'Closed' });
+    expect(res.status).toBe(200);
+    expect(res.body.status).toBe('Closed');
+  });
+});

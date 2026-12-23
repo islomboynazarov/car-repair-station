@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { transition, rollback } from '../services/WorkOrderStateMachine';
+import { transition, rollback, isRollbackTransition } from '../services/WorkOrderStateMachine';
 import { WorkOrderStatus, EmployeeRole } from '../types/workOrder';
 
 const { Appointment, WorkOrder, InProgress, OnHold, Ready, Paid, Closed, Cancelled } =
@@ -180,5 +180,110 @@ describe('rollback', () => {
 
   it('ADMIN rollback from OnHold to WorkOrder succeeds', () => {
     expect(rollback(OnHold, WorkOrder, ADMIN, 'reason')).toEqual({ ok: true });
+  });
+
+  it('ADMIN rollback from Closed to Paid succeeds in the pure state machine (service layer adds extra guard)', () => {
+    // fromChainIndex('Closed') = 5, toChainIndex('Paid') = 4 → toIdx < fromIdx → allowed by pure SM.
+    // WorkOrderService adds an extra 409 guard for Closed being terminal.
+    expect(rollback(Closed, Paid, ADMIN, 'reopening order')).toEqual({ ok: true });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Additional blocked transition edges
+// ---------------------------------------------------------------------------
+
+describe('additional blocked transitions', () => {
+  it('OnHold → Cancelled is blocked (cancel only allowed before InProgress)', () => {
+    const result = transition(OnHold, Cancelled, ADVISOR, { cancelReason: 'some reason' });
+    expect(result.ok).toBe(false);
+  });
+
+  it('OnHold → Ready is blocked (OnHold can only resume to InProgress)', () => {
+    const result = transition(OnHold, Ready, ADVISOR);
+    expect(result.ok).toBe(false);
+  });
+
+  it('OnHold → Closed is blocked', () => {
+    const result = transition(OnHold, Closed, ADVISOR);
+    expect(result.ok).toBe(false);
+  });
+
+  it('Ready → Cancelled is blocked', () => {
+    const result = transition(Ready, Cancelled, ADVISOR, { cancelReason: 'too late' });
+    expect(result.ok).toBe(false);
+  });
+
+  it('Paid → Cancelled is blocked', () => {
+    const result = transition(Paid, Cancelled, ADVISOR, { cancelReason: 'refund' });
+    expect(result.ok).toBe(false);
+  });
+
+  it('Closed → OnHold is blocked (terminal state)', () => {
+    const result = transition(Closed, OnHold, ADVISOR);
+    expect(result.ok).toBe(false);
+  });
+
+  it('Appointment → Closed is blocked (skip multiple steps)', () => {
+    const result = transition(Appointment, Closed, ADMIN);
+    expect(result.ok).toBe(false);
+  });
+
+  it('Appointment → Paid is blocked (skip multiple steps)', () => {
+    const result = transition(Appointment, Paid, ADMIN);
+    expect(result.ok).toBe(false);
+  });
+
+  it('Ready → Paid blocked when paidAmount is 0 and totalAmount > 0', () => {
+    const result = transition(Ready, Paid, ADVISOR, { totalAmount: 100, paidAmount: 0 });
+    expect(result.ok).toBe(false);
+  });
+
+  it('Ready → Paid allowed when totalAmount is 0 and paidAmount defaults to 0', () => {
+    // Both opts missing → defaults to 0 == 0
+    expect(transition(Ready, Paid, ADVISOR)).toEqual({ ok: true });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// isRollbackTransition — utility function
+// ---------------------------------------------------------------------------
+
+describe('isRollbackTransition', () => {
+  it('InProgress → WorkOrder is a rollback', () => {
+    expect(isRollbackTransition(InProgress, WorkOrder)).toBe(true);
+  });
+
+  it('Ready → Appointment is a rollback (multi-step)', () => {
+    expect(isRollbackTransition(Ready, Appointment)).toBe(true);
+  });
+
+  it('WorkOrder → InProgress is NOT a rollback (forward)', () => {
+    expect(isRollbackTransition(WorkOrder, InProgress)).toBe(false);
+  });
+
+  it('Appointment → WorkOrder is NOT a rollback (forward)', () => {
+    expect(isRollbackTransition(Appointment, WorkOrder)).toBe(false);
+  });
+
+  it('Cancelled → WorkOrder returns false (Cancelled has fromChainIndex -1)', () => {
+    expect(isRollbackTransition(Cancelled, WorkOrder)).toBe(false);
+  });
+
+  it('InProgress → OnHold returns false (OnHold is not a main-chain rollback target)', () => {
+    // toChainIndex('OnHold') = -1 since OnHold is not in MAIN_CHAIN
+    expect(isRollbackTransition(InProgress, OnHold)).toBe(false);
+  });
+
+  it('Ready → Cancelled returns false (Cancelled is not a main-chain rollback target)', () => {
+    expect(isRollbackTransition(Ready, Cancelled)).toBe(false);
+  });
+
+  it('OnHold → WorkOrder is a rollback (OnHold treated as InProgress index 2)', () => {
+    expect(isRollbackTransition(OnHold, WorkOrder)).toBe(true);
+  });
+
+  it('Closed → Paid is a rollback (Closed is in MAIN_CHAIN at index 5)', () => {
+    expect(isRollbackTransition(Closed, Paid)).toBe(true);
   });
 });
